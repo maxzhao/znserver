@@ -1,6 +1,8 @@
 package httpserver
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -17,10 +19,12 @@ import (
 const peerProbeTimeout = 700 * time.Millisecond
 
 type peerProject struct {
-	Name    string `json:"name"`
-	Port    int    `json:"port"`
-	Current bool   `json:"current"`
-	Online  bool   `json:"online"`
+	Name     string `json:"name"`
+	Port     int    `json:"port"`
+	Current  bool   `json:"current"`
+	Online   bool   `json:"online"`
+	Scheme   string `json:"scheme,omitempty"`
+	Hostname string `json:"hostname,omitempty"`
 }
 
 // listenerPort is the port of the listener that accepted r, not the Host
@@ -50,8 +54,10 @@ func (s *Server) peers(w http.ResponseWriter, r *http.Request) {
 	}
 	var file struct {
 		Projects []struct {
-			Name string `json:"name"`
-			Port int    `json:"port"`
+			Name     string `json:"name"`
+			Port     int    `json:"port"`
+			Scheme   string `json:"scheme"`
+			Hostname string `json:"hostname"`
 		} `json:"projects"`
 	}
 	if err == nil {
@@ -67,9 +73,18 @@ func (s *Server) peers(w http.ResponseWriter, r *http.Request) {
 		if name == "" || entry.Port < 1 || entry.Port > 65535 {
 			continue
 		}
-		projects = append(projects, peerProject{Name: name, Port: entry.Port, Current: entry.Port == own})
+		scheme := entry.Scheme
+		if scheme == "" {
+			scheme = "http"
+		}
+		if scheme != "http" && scheme != "https" {
+			continue
+		}
+		if scheme == "https" && (entry.Hostname == "" || strings.ContainsAny(entry.Hostname, ":/@?#\\\\ \t\r\n")) {
+			continue
+		}
+		projects = append(projects, peerProject{Name: name, Port: entry.Port, Current: entry.Port == own, Scheme: scheme, Hostname: entry.Hostname})
 	}
-	client := &http.Client{Timeout: peerProbeTimeout, Transport: &http.Transport{Proxy: nil}}
 	var wg sync.WaitGroup
 	for i := range projects {
 		if projects[i].Current {
@@ -79,7 +94,21 @@ func (s *Server) peers(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func(p *peerProject) {
 			defer wg.Done()
-			resp, err := client.Get("http://127.0.0.1:" + strconv.Itoa(p.Port) + "/api/healthz")
+			address := net.JoinHostPort("127.0.0.1", strconv.Itoa(p.Port))
+			host := "127.0.0.1"
+			if p.Scheme == "https" {
+				host = p.Hostname
+			}
+			transport := &http.Transport{Proxy: nil,
+				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					return (&net.Dialer{Timeout: peerProbeTimeout}).DialContext(ctx, network, address)
+				},
+				TLSClientConfig: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12},
+			}
+			defer transport.CloseIdleConnections()
+			client := &http.Client{Timeout: peerProbeTimeout, Transport: transport,
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			resp, err := client.Get(p.Scheme + "://" + net.JoinHostPort(host, strconv.Itoa(p.Port)) + "/api/healthz")
 			if err == nil {
 				p.Online = resp.StatusCode == http.StatusOK
 				resp.Body.Close()

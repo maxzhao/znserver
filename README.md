@@ -374,9 +374,17 @@ so you can confirm what the server actually loaded.
 
 ## Exposing the server on a network
 
-The server speaks plain HTTP. It refuses to start on a non-loopback bind
-without a token, and it warns every 15 minutes while it serves plain HTTP off
-loopback. Put a TLS-terminating reverse proxy in front before exposing it.
+The server uses HTTP by default. For native HTTPS on the same bind/port, set
+both `ZENNOTES_TLS_CERT_FILE` (PEM certificate chain) and `ZENNOTES_TLS_KEY_FILE`
+(PEM private key). A partial pair, unreadable/invalid/mismatched pair, or a
+certificate outside its validity period fails startup; there is no HTTP
+fallback. The client must trust the chain and use a hostname covered by it.
+Native TLS sets the request security state directly; `ZENNOTES_BEHIND_TLS` is
+only for a separate TLS-terminating proxy and does not enable TLS itself.
+
+The server refuses a non-loopback bind without a token and warns every 15
+minutes when serving plain HTTP off loopback without a trusted TLS deployment.
+A TLS-terminating reverse proxy remains an alternative to native TLS.
 
 With [Caddy](https://caddyserver.com) on the same host:
 

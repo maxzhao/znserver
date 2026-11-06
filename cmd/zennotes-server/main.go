@@ -30,6 +30,10 @@ func main() {
 	if strings.TrimSpace(cfg.AuthToken) == "" && !cfg.AllowInsecureNoAuth && !bindIsLoopback(cfg.Bind) {
 		log.Fatal("refusing to start without an auth token on a non-loopback bind; set ZENNOTES_AUTH_TOKEN, point ZENNOTES_AUTH_TOKEN_FILE at a readable token file, or set ZENNOTES_ALLOW_INSECURE_NOAUTH=1 to override")
 	}
+	tlsConfig, err := serverTLSConfig(cfg)
+	if err != nil {
+		log.Fatalf("TLS configuration: %v", err)
+	}
 	logStartupBanner(cfg)
 
 	v, err := vault.New(cfg.VaultPath, vault.Options{
@@ -71,6 +75,7 @@ func main() {
 	httpSrv := &http.Server{
 		Addr:         cfg.Bind,
 		Handler:      srv.Router(),
+		TLSConfig:    tlsConfig,
 		ReadTimeout:  0, // Websocket-friendly.
 		WriteTimeout: 0,
 	}
@@ -79,13 +84,23 @@ func main() {
 	defer cancel()
 
 	go func() {
-		log.Printf("listening on http://%s", cfg.Bind)
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		scheme := "http"
+		if tlsConfig != nil {
+			scheme = "https"
+		}
+		log.Printf("listening on %s://%s", scheme, cfg.Bind)
+		var err error
+		if tlsConfig != nil {
+			err = httpSrv.ListenAndServeTLS("", "")
+		} else {
+			err = httpSrv.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("http serve: %v", err)
 		}
 	}()
 
-	if !bindIsLoopback(cfg.Bind) && !cfg.BehindTLS {
+	if !bindIsLoopback(cfg.Bind) && !cfg.BehindTLS && cfg.TLSCertFile == "" {
 		go warnInsecureExposureLoop(ctx)
 	}
 
@@ -118,13 +133,15 @@ func logStartupBanner(cfg config.Config) {
 		authMode = "OPEN (no auth token set — anyone reachable can read/write)"
 	}
 	log.Printf("auth:         %s", authMode)
-	tlsMode := "behind TLS proxy (cookies marked Secure, HSTS sent)"
-	if !cfg.BehindTLS {
-		tlsMode = "plain HTTP (set ZENNOTES_BEHIND_TLS=1 once a TLS proxy is in front)"
+	tlsMode := "plain HTTP"
+	if cfg.TLSCertFile != "" {
+		tlsMode = "native HTTPS"
+	} else if cfg.BehindTLS {
+		tlsMode = "behind TLS proxy (cookies marked Secure, HSTS sent)"
 	}
 	log.Printf("tls:          %s", tlsMode)
 	log.Printf("cors:         %s", corsMode(cfg))
-	if !bindIsLoopback(cfg.Bind) && !cfg.BehindTLS {
+	if !bindIsLoopback(cfg.Bind) && !cfg.BehindTLS && cfg.TLSCertFile == "" {
 		log.Printf("WARNING: bound to a non-loopback address without ZENNOTES_BEHIND_TLS=1.")
 		log.Printf("WARNING: put a TLS-terminating reverse proxy in front before exposing publicly.")
 	}

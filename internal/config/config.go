@@ -43,9 +43,11 @@ type Config struct {
 	DisableWatcher bool `json:"-"`
 
 	// Limits and security knobs.
-	MaxAssetBytes int64 `json:"-"`
-	MaxNoteBytes  int64 `json:"-"`
-	BehindTLS     bool  `json:"-"`
+	MaxAssetBytes int64  `json:"-"`
+	MaxNoteBytes  int64  `json:"-"`
+	BehindTLS     bool   `json:"-"`
+	TLSCertFile   string `json:"-"`
+	TLSKeyFile    string `json:"-"`
 	// PersistSessions saves browser sessions to <data>/sessions.json so they
 	// survive a server restart. Opt-in via ZENNOTES_PERSIST_SESSIONS.
 	PersistSessions bool `json:"-"`
@@ -137,6 +139,8 @@ func Load() Config {
 	cfg.DevMode = envEnabled("ZENNOTES_DEV")
 	cfg.DisableWatcher = envEnabled("ZENNOTES_DISABLE_WATCHER")
 	cfg.BehindTLS = envEnabled("ZENNOTES_BEHIND_TLS")
+	cfg.TLSCertFile = os.Getenv("ZENNOTES_TLS_CERT_FILE")
+	cfg.TLSKeyFile = os.Getenv("ZENNOTES_TLS_KEY_FILE")
 	cfg.PersistSessions = envEnabled("ZENNOTES_PERSIST_SESSIONS")
 	cfg.PeersFile = strings.TrimSpace(os.Getenv("ZENNOTES_PEERS_FILE"))
 	cfg.ExtensionsGlobalRoot = strings.TrimSpace(os.Getenv("ZENNOTES_EXTENSIONS_GLOBAL_ROOT"))
