@@ -383,14 +383,18 @@ func (s *Server) isAllowedOrigin(r *http.Request, origin string) bool {
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if s.isBundlePreviewPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if origin != "" {
 			if decision := s.originDecisionFor(r, origin); decision.allowed {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				if decision.credentials {
 					w.Header().Set("Access-Control-Allow-Credentials", "true")
 				}
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, If-Match")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, If-Match, X-Zen-Request")
 				w.Header().Add("Vary", "Origin")
 				if r.Method == http.MethodOptions {
 					w.WriteHeader(http.StatusNoContent)
@@ -630,6 +634,11 @@ func (s *Server) sessionRotateToken(w http.ResponseWriter, r *http.Request) {
 	s.sessions.deleteAll()
 	http.SetCookie(w, s.clearSessionCookie(r))
 	s.expireOldAPICookie(w, r)
+	if err := s.rotateBundleKeys(); err != nil {
+		log.Printf("preview key rotation: %v", err)
+		http.Error(w, "auth token saved but preview key rotation failed", 500)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"rotated": true})
 }
 

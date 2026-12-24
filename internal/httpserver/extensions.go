@@ -2,8 +2,10 @@ package httpserver
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,52 +17,72 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"gopkg.in/yaml.v3"
 )
 
-var extensionName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+var (
+	extensionName    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	requiresMetaPath = regexp.MustCompile(`^[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)*$`)
+)
 
 func validExtensionName(s string) bool { return len(s) <= 64 && extensionName.MatchString(s) }
+func validRequiresMeta(s string) bool  { return requiresMetaPath.MatchString(s) }
 
 type extensionView struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
+	ID        string            `json:"id"`
+	Title     string            `json:"title"`
+	TitleI18n map[string]string `json:"title_i18n,omitempty"`
 }
 type extensionService struct {
 	Command []string `json:"command"`
 	Health  string   `json:"health,omitempty"`
 }
 type extensionManifest struct {
-	Schema  int               `json:"schema"`
-	Title   string            `json:"title"`
-	Module  string            `json:"module"`
-	Styles  []string          `json:"styles,omitempty"`
-	Views   []extensionView   `json:"views"`
-	Order   *int              `json:"order,omitempty"`
-	Service *extensionService `json:"service,omitempty"`
+	Scope        string            `json:"scope,omitempty"`
+	GlobalVault  bool              `json:"global_vault,omitempty"`
+	RequiresMeta string            `json:"requires_meta,omitempty"`
+	Schema       int               `json:"schema"`
+	Title        string            `json:"title"`
+	TitleI18n    map[string]string `json:"title_i18n,omitempty"`
+	Module       string            `json:"module"`
+	Styles       []string          `json:"styles,omitempty"`
+	Views        []extensionView   `json:"views"`
+	Order        *int              `json:"order,omitempty"`
+	Service      *extensionService `json:"service,omitempty"`
 }
 type extension struct {
-	Name               string          `json:"name"`
-	Source             string          `json:"source"`
-	Title              string          `json:"title,omitempty"`
-	Views              []extensionView `json:"views,omitempty"`
-	Module             string          `json:"module,omitempty"`
-	Styles             []string        `json:"styles"`
-	Service            bool            `json:"service"`
-	Order              *int            `json:"order,omitempty"`
-	Version            string          `json:"version,omitempty"`
-	Error              *string         `json:"error"`
+	lifetime           context.Context
+	Scope              string `json:"scope,omitempty"`
+	GlobalVault        bool   `json:"global_vault,omitempty"`
+	OwnerProjectID     string `json:"owner_project_id,omitempty"`
+	logDir             string
+	instanceKey        string
+	Name               string            `json:"name"`
+	Source             string            `json:"source"`
+	Title              string            `json:"title,omitempty"`
+	TitleI18n          map[string]string `json:"title_i18n,omitempty"`
+	Views              []extensionView   `json:"views,omitempty"`
+	Module             string            `json:"module,omitempty"`
+	Styles             []string          `json:"styles"`
+	Service            bool              `json:"service"`
+	Order              *int              `json:"order,omitempty"`
+	Version            string            `json:"version,omitempty"`
+	Error              *string           `json:"error"`
 	manifest           extensionManifest
 	root, web, project string
+	policyRoot         string
 }
 
 // Invalid entries deliberately have only the three public fields.
 func (e extension) MarshalJSON() ([]byte, error) {
 	if e.Error != nil {
 		return json.Marshal(struct {
-			Name   string  `json:"name"`
-			Source string  `json:"source"`
-			Error  *string `json:"error"`
-		}{e.Name, e.Source, e.Error})
+			Name           string  `json:"name"`
+			Source         string  `json:"source"`
+			Error          *string `json:"error"`
+			Scope          string  `json:"scope,omitempty"`
+			OwnerProjectID string  `json:"owner_project_id,omitempty"`
+		}{e.Name, e.Source, e.Error, e.Scope, e.OwnerProjectID})
 	}
 	type plain extension
 	return json.Marshal(plain(e))
@@ -137,28 +159,58 @@ func readExtension(name, source, root, project string) extension {
 		return invalid("invalid manifest JSON")
 	}
 	m := &e.manifest
+	if m.Scope != "" && m.Scope != "project" && m.Scope != "singleton" {
+		return invalid("invalid extension scope")
+	}
 	if m.Schema != 1 || strings.TrimSpace(m.Title) == "" || !extensionPath(m.Module) || (filepath.Ext(m.Module) != ".js" && filepath.Ext(m.Module) != ".mjs") || len(m.Views) == 0 {
 		return invalid("invalid schema, title, module or views")
 	}
 	// Explicit null is not an optional array/object; schema 1 accepts only declared types.
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &fields)
-	if !extensionFields(fields, "schema", "title", "module", "styles", "views", "order", "service") {
+	if !extensionFields(fields, "schema", "title", "title_i18n", "module", "styles", "views", "order", "service", "scope", "requires_meta", "global_vault") {
 		return invalid("invalid manifest fields")
 	}
 	var viewFields []map[string]json.RawMessage
 	_ = json.Unmarshal(fields["views"], &viewFields)
-	for _, view := range viewFields {
-		if !extensionFields(view, "id", "title") {
+	for i, view := range viewFields {
+		if !extensionFields(view, "id", "title", "title_i18n") {
 			return invalid("invalid view fields")
+		}
+		if rawI18n, ok := view["title_i18n"]; ok && !validTitleI18n(rawI18n, m.Views[i].TitleI18n) {
+			return invalid("invalid view title_i18n")
 		}
 	}
 	if m.Order != nil && (*m.Order < 0 || *m.Order > 10000) {
 		return invalid("order must be an integer from 0 to 10000")
 	}
-	for _, k := range []string{"styles", "service", "order"} {
+	for _, k := range []string{"title_i18n", "styles", "service", "order", "scope", "requires_meta", "global_vault"} {
 		if v, ok := fields[k]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			return invalid("invalid " + k)
+		}
+	}
+	if rawI18n, ok := fields["title_i18n"]; ok && !validTitleI18n(rawI18n, m.TitleI18n) {
+		return invalid("invalid title_i18n")
+	}
+	if _, hasGlobalVault := fields["global_vault"]; hasGlobalVault {
+		effectiveScope := m.Scope
+		if effectiveScope == "" {
+			effectiveScope = "project"
+		}
+		if effectiveScope != "project" {
+			return invalid("global_vault is only allowed for project scope")
+		}
+	}
+	if _, hasRequiresMeta := fields["requires_meta"]; hasRequiresMeta {
+		effectiveScope := m.Scope
+		if effectiveScope == "" {
+			effectiveScope = "project"
+		}
+		if effectiveScope != "project" {
+			return invalid("requires_meta is only allowed for project scope")
+		}
+		if !validRequiresMeta(m.RequiresMeta) {
+			return invalid("invalid requires_meta key path")
 		}
 	}
 	seen := map[string]bool{}
@@ -213,8 +265,14 @@ func readExtension(name, source, root, project string) extension {
 		}
 		fmt.Fprintf(hash, "\x00%d\x00%d", st.Size(), st.ModTime().UnixNano())
 	}
+	if m.Scope == "" {
+		m.Scope = "project"
+	}
+	e.Scope = m.Scope
+	e.GlobalVault = m.GlobalVault
 	e.Order = m.Order
 	e.Title = m.Title
+	e.TitleI18n = m.TitleI18n
 	e.Views = m.Views
 	e.Service = m.Service != nil
 	e.Version = fmt.Sprintf("%x", hash.Sum(nil))[:12]
@@ -225,59 +283,350 @@ func readExtension(name, source, root, project string) extension {
 	}
 	return e
 }
-func (s *Server) discoverExtensions() []extension {
-	cfg := s.currentConfig()
-	vaultRoot := s.currentVault().Root()
-	physical, err := filepath.EvalSymlinks(vaultRoot)
-	if err == nil {
-		vaultRoot = physical
-	}
-	project := filepath.Dir(vaultRoot)
+func discoverExtensionRoot(root, source, project string, omitted ...map[string]bool) map[string]extension {
 	selected := map[string]extension{}
-	for _, src := range []struct{ root, source string }{{cfg.ExtensionsGlobalRoot, "global"}, {filepath.Join(vaultRoot, "abilities"), "project"}} {
-		if src.root == "" {
+	if root == "" {
+		return selected
+	}
+	entries, _ := os.ReadDir(root)
+	for _, entry := range entries {
+		name := entry.Name()
+		if (!entry.IsDir() && entry.Type()&os.ModeSymlink == 0) || !validExtensionName(name) {
 			continue
 		}
-		entries, _ := os.ReadDir(src.root)
-		for _, entry := range entries {
-			name := entry.Name()
-			if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
-				continue
-			}
-			if !validExtensionName(name) {
-				continue
-			}
-			root := filepath.Join(src.root, name)
-			// An existing but unreadable/unsafe manifest still shadows the global package.
-			if _, err := os.Lstat(filepath.Join(root, "web", "extension.json")); os.IsNotExist(err) {
-				continue
-			}
-			selected[name] = readExtension(name, src.source, root, project)
+		if len(omitted) > 0 && omitted[0][name] {
+			continue
 		}
+		pkg := filepath.Join(root, name)
+		if _, err := os.Lstat(filepath.Join(pkg, "web", "extension.json")); os.IsNotExist(err) {
+			continue
+		}
+		selected[name] = readExtension(name, source, pkg, project)
+	}
+	return selected
+}
+
+// discoverExtensionRoots scans ordered roots (index 0 = highest priority, e.g. user:builtin),
+// so earlier roots deterministically override later ones by package name.
+func discoverExtensionRoots(roots []string, source, project string, omitted ...map[string]bool) map[string]extension {
+	selected := map[string]extension{}
+	for i := len(roots) - 1; i >= 0; i-- {
+		for name, ext := range discoverExtensionRoot(roots[i], source, project, omitted...) {
+			selected[name] = ext
+		}
+	}
+	return selected
+}
+func extensionError(e extension, msg string) extension { e.Error = &msg; return e }
+func readVaultMetaDoc(vaultRoot string) *yaml.Node {
+	root, err := os.OpenRoot(vaultRoot)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	info, err := root.Lstat("_meta.yaml")
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	raw, err := root.ReadFile("_meta.yaml")
+	if err != nil {
+		return nil
+	}
+	doc, err := activityMetadata(raw)
+	if err != nil {
+		return nil
+	}
+	return doc
+}
+func metaHasNonEmptyString(doc *yaml.Node, path string) bool {
+	if doc == nil || !validRequiresMeta(path) {
+		return false
+	}
+	cur := doc
+	for _, seg := range strings.Split(path, ".") {
+		next, err := metadataValue(cur, seg)
+		if err != nil || next == nil {
+			return false
+		}
+		cur = next
+	}
+	return cur.Kind == yaml.ScalarNode && cur.ShortTag() == "!!str" && strings.TrimSpace(cur.Value) != ""
+}
+func (s *Server) discoverExtensions() ([]extension, error) {
+	if s.host != nil && s.projectID == "" {
+		return s.host.globalExtensions()
+	}
+	cfg := s.currentConfig()
+	vaultRoot := s.currentVault().Root()
+	// Preserve the configured Maxa ownership before resolving aliases. A moved
+	// or symlinked .maxa must fail closed, not turn into an unmanaged Vault.
+	controlled := cfg.MultiProject || filepath.Base(filepath.Clean(vaultRoot)) == ".maxa"
+	project := filepath.Dir(vaultRoot)
+	if physical, err := filepath.EvalSymlinks(project); err == nil {
+		project = physical
+	}
+	if physical, err := filepath.EvalSymlinks(vaultRoot); err == nil {
+		vaultRoot = physical
+	}
+	if !controlled {
+		project = filepath.Dir(vaultRoot)
+	}
+	exported := map[string]bool{}
+	if cfg.MultiProject {
+		s.host.mu.Lock()
+		if s.host.registry.MotherProjectID == s.projectID {
+			for _, name := range s.host.registry.SingletonExports {
+				exported[name] = true
+			}
+		}
+		s.host.mu.Unlock()
+	}
+	var policy appliedAbilityPolicy
+	policyRoot := ""
+	if controlled {
+		policyRoot = project
+		var err error
+		policy, err = s.extensions.reconcilePolicy(project)
+		if err != nil {
+			return nil, err
+		}
+	}
+	omitted := map[string]bool{}
+	for _, name := range policy.Disabled {
+		omitted[name] = true
+	}
+	for name := range exported {
+		omitted[name] = true
+	}
+	selected := discoverExtensionRoots(cfg.EffectiveExtensionsGlobalRoots(), "global", project, omitted)
+	if cfg.MultiProject {
+		for name, e := range selected {
+			if e.Scope == "singleton" || exported[name] {
+				delete(selected, name)
+			}
+		}
+	}
+	for name, e := range discoverExtensionRoot(filepath.Join(vaultRoot, "abilities"), "project", project, omitted) {
+		// Export identity, not the mutable manifest, owns this namespace until
+		// an explicit revoke. A damaged/changed export cannot become project-local.
+		if exported[name] {
+			continue
+		}
+		if cfg.MultiProject && e.Scope == "singleton" {
+			e = extensionError(e, "project singleton is not an explicitly exported mother-project extension")
+		}
+		selected[name] = e
+	}
+	var (
+		metaLoaded bool
+		metaDoc    *yaml.Node
+	)
+	metaSatisfied := func(path string) bool {
+		if !metaLoaded {
+			metaLoaded = true
+			metaDoc = readVaultMetaDoc(vaultRoot)
+		}
+		return metaHasNonEmptyString(metaDoc, path)
 	}
 	out := make([]extension, 0, len(selected))
 	for _, e := range selected {
+		e.policyRoot = policyRoot
+		if !cfg.MultiProject && e.Scope == "singleton" {
+			e = extensionError(e, "singleton requires a multi-project host")
+		}
+		if e.Error == nil && e.Scope == "project" && e.manifest.RequiresMeta != "" && !metaSatisfied(e.manifest.RequiresMeta) {
+			continue
+		}
+		e.instanceKey = "project\x00" + s.projectID + "\x00" + e.Name
+		e.lifetime = s.runtimeCtx
+		if !cfg.MultiProject {
+			e.instanceKey = project + "\x00" + e.Name
+		}
+		// Legacy URLs deliberately keep their established base-relative shape.
+		if cfg.MultiProject {
+			e = s.extensionURLs(e)
+		}
 		out = append(out, e)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
+	return out, nil
+}
+func (s *Server) extensionURLs(e extension) extension {
+	base := s.workspaceBase() + "/api/ext/" + e.Name + "/web/"
+	if e.Error == nil {
+		e.Module = base + escapeExtensionPath(e.manifest.Module)
+		e.Styles = []string{}
+		for _, p := range e.manifest.Styles {
+			e.Styles = append(e.Styles, base+escapeExtensionPath(p))
+		}
+	}
+	return e
+}
+func (h *multiProjectHost) globalExtensions() ([]extension, error) {
+	_ = h.reload()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return []extension{}, nil
+	}
+	owner := h.entries[h.registry.MotherProjectID]
+	var policy appliedAbilityPolicy
+	var policyErr error
+	omitted := map[string]bool{}
+	if len(h.registry.SingletonExports) > 0 && owner != nil && projectAvailable(owner) == "" {
+		policy, policyErr = h.server.extensions.reconcilePolicy(owner.ProjectRoot)
+		for _, name := range h.registry.SingletonExports {
+			if policyErr != nil || policy.prohibits(name) {
+				// The selected mother identity owns even a forbidden name. Never
+				// reveal a same-name global source or its manifest errors.
+				omitted[name] = true
+			}
+		}
+	}
+	globalVaultRoot := ""
+	if gv := h.server.currentVault(); gv != nil {
+		globalVaultRoot = gv.Root()
+	}
+	selected := discoverExtensionRoots(h.server.Config.EffectiveExtensionsGlobalRoots(), "global", "", omitted)
+	for name, e := range selected {
+		isGlobalVaultExt := globalVaultRoot != "" && e.GlobalVault
+		if e.Scope != "singleton" && !isGlobalVaultExt && e.Error == nil {
+			delete(selected, name)
+		}
+	}
+	for _, name := range h.registry.SingletonExports {
+		if omitted[name] {
+			continue
+		}
+		e := extension{Name: name, Source: "project", Scope: "singleton", OwnerProjectID: h.registry.MotherProjectID}
+		if owner == nil || projectAvailable(owner) != "" {
+			e = extensionError(e, "mother project unavailable")
+		} else {
+			e = readExtension(name, "project", filepath.Join(owner.ProjectRoot, ".maxa", "abilities", name), owner.ProjectRoot)
+			e.OwnerProjectID = owner.ProjectID
+			e.policyRoot = owner.ProjectRoot
+			if e.Error == nil && e.Scope != "singleton" {
+				e = extensionError(e, "exported extension must declare singleton scope")
+			}
+		}
+		if old, ok := selected[name]; ok {
+			e = extensionError(e, "singleton source conflict")
+			_ = old
+		}
+		selected[name] = e
+	}
+	out := make([]extension, 0, len(selected))
+	for _, e := range selected {
+		isGlobalVaultExt := e.Error == nil && globalVaultRoot != "" && e.GlobalVault && e.Scope != "singleton"
+		if isGlobalVaultExt {
+			e.project = globalVaultRoot
+			e.policyRoot = ""
+			e.instanceKey = "global_vault\x00" + e.Name
+		} else {
+			e.instanceKey = "singleton\x00" + e.Name
+		}
+		e.logDir = filepath.Join(filepath.Dir(h.server.Config.ProjectsFile), "web-extensions")
+		if e.Error == nil && e.Source == "global" && e.Scope == "singleton" && e.manifest.Service != nil {
+			for _, arg := range e.manifest.Service.Command {
+				if strings.Contains(arg, "{project_root}") {
+					e = extensionError(e, "global singleton cannot use {project_root}")
+					break
+				}
+			}
+		}
+		if e.Error != nil {
+			h.revokeSingletonLocked(e.Name)
+		} else {
+			identity := e.Source + "\x00" + e.OwnerProjectID + "\x00" + e.project + "\x00" + e.root + "\x00" + e.Version
+			lease, ok := h.singletons[e.Name]
+			if ok && lease.identity != identity {
+				h.revokeSingletonLocked(e.Name)
+				ok = false
+			}
+			if !ok {
+				ctx, cancel := context.WithCancel(context.Background())
+				lease = singletonLease{identity: identity, ctx: ctx, cancel: cancel}
+				h.singletons[e.Name] = lease
+			}
+			e.lifetime = lease.ctx
+		}
+		out = append(out, h.server.extensionURLs(e))
+	}
+	for name := range h.singletons {
+		if _, ok := selected[name]; !ok {
+			h.revokeSingletonLocked(name)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, policyErr
+}
+
+// Live registry edits reject new export mistakes without replacing the last
+// effective snapshot. A package becoming invalid afterwards remains an error.
+func (h *multiProjectHost) validateExportUpdate(reg ProjectRegistry, entries map[string]*projectEntry) error {
+	global := discoverExtensionRoots(h.server.Config.EffectiveExtensionsGlobalRoots(), "global", "")
+	owner := entries[reg.MotherProjectID]
+	for _, name := range reg.SingletonExports {
+		if containsName(h.registry.SingletonExports, name) && h.registry.MotherProjectID == reg.MotherProjectID {
+			continue
+		}
+		if e, ok := global[name]; ok && (e.Scope == "singleton" || e.Error != nil) {
+			return fmt.Errorf("singleton source conflict: %s", name)
+		}
+		if owner == nil || projectAvailable(owner) != "" {
+			return fmt.Errorf("mother project unavailable")
+		}
+		e := readExtension(name, "project", filepath.Join(owner.ProjectRoot, ".maxa", "abilities", name), owner.ProjectRoot)
+		if e.Error != nil || e.Scope != "singleton" {
+			return fmt.Errorf("invalid singleton export: %s", name)
+		}
+	}
+	return nil
 }
 func (s *Server) listExtensions(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
-	writeJSON(w, 200, map[string]any{"extensions": s.discoverExtensions()})
+	extensions, err := s.discoverExtensions()
+	if err != nil {
+		if s.host != nil && s.projectID == "" {
+			// A broken mother policy does not remove unrelated global singletons.
+			writeJSON(w, 200, map[string]any{"extensions": extensions, "errors": []string{err.Error()}})
+		} else {
+			writeJSON(w, 503, map[string]any{"extensions": []extension{}, "error": err.Error()})
+		}
+		return
+	}
+	writeJSON(w, 200, map[string]any{"extensions": extensions})
 }
-func (s *Server) selectedExtension(name string) (extension, bool) {
-	for _, e := range s.discoverExtensions() {
+func (s *Server) selectedExtension(name string) (extension, error) {
+	extensions, err := s.discoverExtensions()
+	for _, e := range extensions {
 		if e.Name == name && e.Error == nil {
-			return e, true
+			if policyErr := checkExtensionPolicy(e); policyErr != nil {
+				if e.policyRoot != "" {
+					_, _ = s.extensions.reconcilePolicy(e.policyRoot)
+				}
+				return extension{}, policyErr
+			}
+			return e, nil
 		}
 	}
-	return extension{}, false
+	if err != nil {
+		return extension{}, err
+	}
+	return extension{}, os.ErrNotExist
+}
+func extensionUnavailable(w http.ResponseWriter, r *http.Request, err error) {
+	w.Header().Set("Cache-Control", "no-store")
+	if errors.Is(err, errExtensionPolicy) {
+		writeJSON(w, 503, map[string]string{"error": err.Error()})
+		return
+	}
+	http.NotFound(w, r)
 }
 func (s *Server) extensionStatic(w http.ResponseWriter, r *http.Request) {
-	e, ok := s.selectedExtension(chi.URLParam(r, "name"))
-	if !ok {
-		http.NotFound(w, r)
+	e, err := s.selectedExtension(chi.URLParam(r, "name"))
+	if err != nil {
+		extensionUnavailable(w, r, err)
 		return
 	}
 	path, err := extensionRoutePath(r)
@@ -309,6 +658,18 @@ func escapeExtensionPath(path string) string {
 		parts[i] = url.PathEscape(p)
 	}
 	return strings.Join(parts, "/")
+}
+
+func validTitleI18n(raw json.RawMessage, labels map[string]string) bool {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || labels == nil {
+		return false
+	}
+	for k, v := range labels {
+		if strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func extensionFields(fields map[string]json.RawMessage, allowed ...string) bool {

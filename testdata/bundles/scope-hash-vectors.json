@@ -1,0 +1,104 @@
+{
+  "description": "zennotes.bundle/v1 derived values (docs/bundles.md 1.5). scopeHash = sha256(UTF-8(purpose + LF + join(sort_bytewise(required_ids), LF))), no trailing LF; no review section => null.",
+  "scope": [
+    {
+      "name": "doc_example_release_xy",
+      "purpose": "release",
+      "required_ids": [
+        "y",
+        "x"
+      ],
+      "canonical": "release\nx\ny",
+      "scopeHash": "92d00357acb6ad36d7dab83926a72c878861572e2e99fd67cca086170d21d88e"
+    },
+    {
+      "name": "single_required_final",
+      "purpose": "final",
+      "required_ids": [
+        "charge_warn_1"
+      ],
+      "canonical": "final\ncharge_warn_1",
+      "scopeHash": "de7b75fa2dce5e55c509b533b6807bb18c40d5376301be019baf0655a4e7ccee"
+    },
+    {
+      "name": "bytewise_order_punctuation",
+      "purpose": "release",
+      "required_ids": [
+        "a_1",
+        "a-1",
+        "a.1",
+        "a1",
+        "a"
+      ],
+      "canonical": "release\na\na-1\na.1\na1\na_1",
+      "scopeHash": "6a7b8ac27bb682fde7fa44cec99565b60ba9cc0364e1d03157fd3b499cb0bc42"
+    },
+    {
+      "name": "digits_before_letters",
+      "purpose": "release",
+      "required_ids": [
+        "b",
+        "9",
+        "a0",
+        "_x"
+      ],
+      "canonical": "release\n9\n_x\na0\nb",
+      "scopeHash": "b64abbe878aabe2b99dd0f969ba268c0723f76c2acf0ce0dfb92ceaf0bda928f"
+    },
+    {
+      "name": "fs_m1_variants",
+      "purpose": "release",
+      "required_ids": [
+        "strike_mark_2",
+        "sniper_lock_1",
+        "charge_warn_2",
+        "peak_fixture",
+        "sniper_lock_2",
+        "charge_warn_1",
+        "strike_mark_1"
+      ],
+      "canonical": "release\ncharge_warn_1\ncharge_warn_2\npeak_fixture\nsniper_lock_1\nsniper_lock_2\nstrike_mark_1\nstrike_mark_2",
+      "scopeHash": "1705d88394aebcc74f1e8349c8b9cc6425cdd645507692c4cee84711d2e7f995"
+    },
+    {
+      "name": "purpose_changes_hash",
+      "purpose": "final",
+      "required_ids": [
+        "y",
+        "x"
+      ],
+      "canonical": "final\nx\ny",
+      "scopeHash": "3507abab7bd341270116a378ba85e564b4a0e9fedf6e478c38ad6bdc638b6751"
+    }
+  ],
+  "no_review": {
+    "scopeHash": null
+  },
+  "file_digests": [
+    {
+      "name": "empty",
+      "utf8": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sha16": "e3b0c44298fc1c14"
+    },
+    {
+      "name": "ascii_line",
+      "utf8": "zen-a\n",
+      "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+      "sha16": "b312a716db8de866"
+    },
+    {
+      "name": "utf8",
+      "utf8": "试听\n",
+      "sha256": "b1080a4f1d8e5978253aa0b7162f6f330f74a4241a89564c202698c6f71de521",
+      "sha16": "b1080a4f1d8e5978"
+    }
+  ],
+  "manifest_version": [
+    {
+      "name": "compact_manifest",
+      "zenbundle_json": "{\"schema\":\"zennotes.bundle/v1\",\"title\":\"Digest example\",\"items\":[{\"id\":\"a\",\"asset\":\"a.wav\",\"sha256\":\"b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4\"}]}",
+      "manifestVersion": "a438a379b95b32050fb35dcb50f31203480d4abccfff44a5d10b072769b27786"
+    }
+  ]
+}

@@ -1,0 +1,2351 @@
+{
+  "description": "POST /api/bundles/review and /api/bundles/marks cases (docs/bundles.md 3.3, 3.5, 3.6). Fixture conventions: README.md.",
+  "constants": {
+    "SHA_A": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+    "SHA_B": "f0aa0c9b46c83a80c4d476ccfedca928160d7132d3aa1d91903fe8c55b8eaad9",
+    "SHA_REF": "36f81a075d336bdc598a543bace607cdaf6a0245a0e29613916421e4eebc029a",
+    "SHA_MDL": "c1d5d1d4ca0d1ea8d1c87c85ab6cdc79a5b5668a74758d8635a5fef4ba2250c2",
+    "MANIFEST_VERSION": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+    "SCOPE_HASH": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+    "OTHER_SCOPE_HASH": "b324680cca9f0293edceed8defb1037b8ea994104a1b7e75df4b9bb9936c4319"
+  },
+  "fixture": {
+    "tree": {
+      "r/zenbundle.json": "{\"schema\":\"zennotes.bundle/v1\",\"title\":\"Review fixture\",\"items\":[{\"id\":\"a\",\"asset\":\"a.wav\",\"sha256\":\"b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4\",\"duration_ms\":1000},{\"id\":\"b\",\"asset\":\"b.wav\",\"sha256\":\"f0aa0c9b46c83a80c4d476ccfedca928160d7132d3aa1d91903fe8c55b8eaad9\"},{\"id\":\"ref\",\"asset\":\"ref.png\",\"sha256\":\"36f81a075d336bdc598a543bace607cdaf6a0245a0e29613916421e4eebc029a\",\"review\":\"reference\"},{\"id\":\"mdl\",\"asset\":\"mdl.glb\",\"sha256\":\"c1d5d1d4ca0d1ea8d1c87c85ab6cdc79a5b5668a74758d8635a5fef4ba2250c2\",\"review\":\"reference\"}],\"review\":{\"purpose\":\"release\",\"label\":\"Release audition\",\"decisions\":[\"approve\",\"revise\",\"reject\"],\"note_required\":[\"revise\",\"reject\"]}}",
+      "r/a.wav": "zen-a\n",
+      "r/b.wav": "zen-b\n",
+      "r/ref.png": "zen-ref\n",
+      "r/mdl.glb": "zen-mdl\n"
+    }
+  },
+  "defaults": {
+    "context": {
+      "auth_mode": "token",
+      "credential": "cookie",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Zen-Request": "1",
+        "Origin": "$self"
+      }
+    }
+  },
+  "review": [
+    {
+      "name": "decide_first_adopts_scope",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 200,
+        "rev": 1,
+        "review": {
+          "v": 1,
+          "rev": 1,
+          "scope": {
+            "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+            "purpose": "release"
+          },
+          "note": "",
+          "items": {
+            "a": {
+              "decision": "approve",
+              "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+              "via": "host",
+              "at": 1764700000000,
+              "marks": []
+            }
+          },
+          "drafts": {}
+        }
+      }
+    },
+    {
+      "name": "decide_with_note_revise",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "revise",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0,
+        "note": "too bright"
+      },
+      "expect": {
+        "status": 200,
+        "rev": 1,
+        "review": {
+          "v": 1,
+          "rev": 1,
+          "scope": {
+            "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+            "purpose": "release"
+          },
+          "note": "",
+          "items": {
+            "a": {
+              "decision": "revise",
+              "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+              "via": "host",
+              "at": 1764700000000,
+              "marks": [],
+              "note": "too bright"
+            }
+          },
+          "drafts": {}
+        }
+      }
+    },
+    {
+      "name": "decide_blank_optional_note_stored_absent",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0,
+        "note": "   "
+      },
+      "expect": {
+        "status": 200,
+        "rev": 1,
+        "review": {
+          "v": 1,
+          "rev": 1,
+          "scope": {
+            "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+            "purpose": "release"
+          },
+          "note": "",
+          "items": {
+            "a": {
+              "decision": "approve",
+              "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+              "via": "host",
+              "at": 1764700000000,
+              "marks": []
+            }
+          },
+          "drafts": {}
+        }
+      }
+    },
+    {
+      "name": "decide_snapshots_draft_marks",
+      "review_before": {
+        "v": 1,
+        "rev": 2,
+        "scope": {
+          "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+          "purpose": "release"
+        },
+        "note": "",
+        "items": {},
+        "drafts": {
+          "a": {
+            "marksRev": 1,
+            "marks": [
+              {
+                "id": "00000000-0000-4000-8000-000000000001",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              }
+            ]
+          }
+        }
+      },
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 2,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 1
+      },
+      "expect": {
+        "status": 200,
+        "rev": 3,
+        "review": {
+          "v": 1,
+          "rev": 3,
+          "scope": {
+            "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+            "purpose": "release"
+          },
+          "note": "",
+          "items": {
+            "a": {
+              "decision": "approve",
+              "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+              "via": "host",
+              "at": 1764700000000,
+              "marks": [
+                {
+                  "id": "00000000-0000-4000-8000-000000000001",
+                  "by": "user",
+                  "note": "click",
+                  "at": 1764700000000,
+                  "start_ms": 100,
+                  "end_ms": 200
+                }
+              ]
+            }
+          },
+          "drafts": {
+            "a": {
+              "marksRev": 1,
+              "marks": [
+                {
+                  "id": "00000000-0000-4000-8000-000000000001",
+                  "by": "user",
+                  "note": "click",
+                  "at": 1764700000000,
+                  "start_ms": 100,
+                  "end_ms": 200
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "decide_replaces_previous_decision",
+      "review_before": {
+        "v": 1,
+        "rev": 1,
+        "scope": {
+          "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+          "purpose": "release"
+        },
+        "note": "",
+        "items": {
+          "a": {
+            "decision": "approve",
+            "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+            "via": "host",
+            "at": 1764700000000,
+            "marks": []
+          }
+        },
+        "drafts": {}
+      },
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 1,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "reject",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0,
+        "note": "wrong"
+      },
+      "expect": {
+        "status": 200,
+        "rev": 2,
+        "review": {
+          "v": 1,
+          "rev": 2,
+          "scope": {
+            "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+            "purpose": "release"
+          },
+          "note": "",
+          "items": {
+            "a": {
+              "decision": "reject",
+              "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+              "via": "host",
+              "at": 1764700000000,
+              "marks": [],
+              "note": "wrong"
+            }
+          },
+          "drafts": {}
+        }
+      }
+    },
+    {
+      "name": "decide_stale_stored_scope_empty_items_adopts",
+      "review_before": {
+        "v": 1,
+        "rev": 4,
+        "scope": {
+          "hash": "b324680cca9f0293edceed8defb1037b8ea994104a1b7e75df4b9bb9936c4319",
+          "purpose": "release"
+        },
+        "note": "",
+        "items": {},
+        "drafts": {}
+      },
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 4,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 200,
+        "rev": 5,
+        "review": {
+          "v": 1,
+          "rev": 5,
+          "scope": {
+            "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+            "purpose": "release"
+          },
+          "note": "",
+          "items": {
+            "a": {
+              "decision": "approve",
+              "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+              "via": "host",
+              "at": 1764700000000,
+              "marks": []
+            }
+          },
+          "drafts": {}
+        }
+      }
+    },
+    {
+      "name": "decide_conflict_rev",
+      "review_before": {
+        "v": 1,
+        "rev": 3,
+        "scope": {
+          "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+          "purpose": "release"
+        },
+        "note": "",
+        "items": {},
+        "drafts": {}
+      },
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 2,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 409,
+        "code": "conflict",
+        "reason": "rev",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "decide_conflict_rev_precedes_manifest",
+      "review_before": {
+        "v": 1,
+        "rev": 3,
+        "scope": null,
+        "note": "",
+        "items": {},
+        "drafts": {}
+      },
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 2,
+        "manifestVersion": "f0aa0c9b46c83a80c4d476ccfedca928160d7132d3aa1d91903fe8c55b8eaad9",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 409,
+        "code": "conflict",
+        "reason": "rev",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "decide_conflict_manifest_changed",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "f0aa0c9b46c83a80c4d476ccfedca928160d7132d3aa1d91903fe8c55b8eaad9",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 409,
+        "code": "conflict",
+        "reason": "manifest_changed",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "decide_conflict_scope_request",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "b324680cca9f0293edceed8defb1037b8ea994104a1b7e75df4b9bb9936c4319",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 409,
+        "code": "conflict",
+        "reason": "scope_changed",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "decide_conflict_scope_stored",
+      "review_before": {
+        "v": 1,
+        "rev": 1,
+        "scope": {
+          "hash": "b324680cca9f0293edceed8defb1037b8ea994104a1b7e75df4b9bb9936c4319",
+          "purpose": "release"
+        },
+        "note": "",
+        "items": {
+          "a": {
+            "decision": "approve",
+            "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+            "via": "host",
+            "at": 1764700000000,
+            "marks": []
+          }
+        },
+        "drafts": {}
+      },
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 1,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "b",
+        "decision": "approve",
+        "expectedAssetHash": "f0aa0c9b46c83a80c4d476ccfedca928160d7132d3aa1d91903fe8c55b8eaad9",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 409,
+        "code": "conflict",
+        "reason": "scope_changed",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "decide_conflict_expected_asset_hash",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "f0aa0c9b46c83a80c4d476ccfedca928160d7132d3aa1d91903fe8c55b8eaad9",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 409,
+        "code": "conflict",
+        "reason": "asset_changed",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "decide_conflict_live_asset_changed",
+      "tree_overrides": {
+        "r/a.wav": "zen-a-edited\n"
+      },
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 409,
+        "code": "conflict",
+        "reason": "asset_changed",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "decide_conflict_asset_missing",
+      "tree_overrides": {
+        "r/a.wav": null
+      },
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 409,
+        "code": "conflict",
+        "reason": "asset_changed",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "decide_conflict_marks",
+      "review_before": {
+        "v": 1,
+        "rev": 1,
+        "scope": {
+          "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+          "purpose": "release"
+        },
+        "note": "",
+        "items": {},
+        "drafts": {
+          "a": {
+            "marksRev": 2,
+            "marks": [
+              {
+                "id": "00000000-0000-4000-8000-000000000001",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              }
+            ]
+          }
+        }
+      },
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 1,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 1
+      },
+      "expect": {
+        "status": 409,
+        "code": "conflict",
+        "reason": "marks_changed",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "decide_note_required_absent",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "revise",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 422,
+        "code": "note_required"
+      }
+    },
+    {
+      "name": "decide_note_required_whitespace",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "reject",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0,
+        "note": " \t "
+      },
+      "expect": {
+        "status": 422,
+        "code": "note_required"
+      }
+    },
+    {
+      "name": "decide_note_too_long",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0,
+        "note": {
+          "$repeat": [
+            "x",
+            501
+          ]
+        }
+      },
+      "expect": {
+        "status": 422,
+        "code": "too_long"
+      }
+    },
+    {
+      "name": "decide_note_500_ok",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0,
+        "note": {
+          "$repeat": [
+            "x",
+            500
+          ]
+        }
+      },
+      "expect": {
+        "status": 200,
+        "rev": 1,
+        "review": {
+          "v": 1,
+          "rev": 1,
+          "scope": {
+            "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+            "purpose": "release"
+          },
+          "note": "",
+          "items": {
+            "a": {
+              "decision": "approve",
+              "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+              "via": "host",
+              "at": 1764700000000,
+              "marks": [],
+              "note": {
+                "$repeat": [
+                  "x",
+                  500
+                ]
+              }
+            }
+          },
+          "drafts": {}
+        }
+      }
+    },
+    {
+      "name": "decide_decision_not_allowed",
+      "tree_overrides": {
+        "r/zenbundle.json": "{\"schema\":\"zennotes.bundle/v1\",\"title\":\"Review fixture\",\"items\":[{\"id\":\"a\",\"asset\":\"a.wav\",\"sha256\":\"b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4\",\"duration_ms\":1000},{\"id\":\"b\",\"asset\":\"b.wav\",\"sha256\":\"f0aa0c9b46c83a80c4d476ccfedca928160d7132d3aa1d91903fe8c55b8eaad9\"},{\"id\":\"ref\",\"asset\":\"ref.png\",\"sha256\":\"36f81a075d336bdc598a543bace607cdaf6a0245a0e29613916421e4eebc029a\",\"review\":\"reference\"},{\"id\":\"mdl\",\"asset\":\"mdl.glb\",\"sha256\":\"c1d5d1d4ca0d1ea8d1c87c85ab6cdc79a5b5668a74758d8635a5fef4ba2250c2\",\"review\":\"reference\"}],\"review\":{\"purpose\":\"release\",\"label\":\"Release audition\",\"decisions\":[\"approve\",\"revise\"],\"note_required\":[\"revise\"]}}"
+      },
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "reject",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0,
+        "note": "x"
+      },
+      "expect": {
+        "status": 422,
+        "code": "decision_not_allowed"
+      }
+    },
+    {
+      "name": "decide_reference_item",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "ref",
+        "decision": "approve",
+        "expectedAssetHash": "36f81a075d336bdc598a543bace607cdaf6a0245a0e29613916421e4eebc029a",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 422,
+        "code": "item_not_reviewable"
+      }
+    },
+    {
+      "name": "decide_unknown_item",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "zzz",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 422,
+        "code": "item_not_found"
+      }
+    },
+    {
+      "name": "review_not_enabled",
+      "tree_overrides": {
+        "r/zenbundle.json": "{\"schema\":\"zennotes.bundle/v1\",\"title\":\"Review fixture\",\"items\":[{\"id\":\"a\",\"asset\":\"a.wav\",\"sha256\":\"b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4\",\"duration_ms\":1000},{\"id\":\"b\",\"asset\":\"b.wav\",\"sha256\":\"f0aa0c9b46c83a80c4d476ccfedca928160d7132d3aa1d91903fe8c55b8eaad9\"},{\"id\":\"ref\",\"asset\":\"ref.png\",\"sha256\":\"36f81a075d336bdc598a543bace607cdaf6a0245a0e29613916421e4eebc029a\"},{\"id\":\"mdl\",\"asset\":\"mdl.glb\",\"sha256\":\"c1d5d1d4ca0d1ea8d1c87c85ab6cdc79a5b5668a74758d8635a5fef4ba2250c2\"}]}"
+      },
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 422,
+        "code": "review_not_enabled"
+      }
+    },
+    {
+      "name": "bundle_not_found",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "nope/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 404,
+        "code": "bundle_not_found"
+      }
+    },
+    {
+      "name": "bundle_invalid",
+      "tree_overrides": {
+        "r/zenbundle.json": "{"
+      },
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 422,
+        "code": "bundle_invalid",
+        "error": "bad_schema"
+      }
+    },
+    {
+      "name": "bad_request_missing_rev",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 400,
+        "code": "bad_request"
+      }
+    },
+    {
+      "name": "bad_request_extra_field",
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0,
+        "extra": 1
+      },
+      "expect": {
+        "status": 400,
+        "code": "bad_request"
+      }
+    },
+    {
+      "name": "review_corrupt",
+      "review_before": {
+        "raw": "{"
+      },
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 500,
+        "code": "review_corrupt"
+      }
+    },
+    {
+      "name": "clear_existing",
+      "review_before": {
+        "v": 1,
+        "rev": 1,
+        "scope": {
+          "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+          "purpose": "release"
+        },
+        "note": "",
+        "items": {
+          "a": {
+            "decision": "approve",
+            "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+            "via": "host",
+            "at": 1764700000000,
+            "marks": []
+          }
+        },
+        "drafts": {}
+      },
+      "request": {
+        "op": "clear",
+        "manifest": "r/zenbundle.json",
+        "rev": 1,
+        "item": "a"
+      },
+      "expect": {
+        "status": 200,
+        "rev": 2,
+        "review": {
+          "v": 1,
+          "rev": 2,
+          "scope": {
+            "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+            "purpose": "release"
+          },
+          "note": "",
+          "items": {},
+          "drafts": {}
+        }
+      }
+    },
+    {
+      "name": "clear_absent_still_commits",
+      "review_before": null,
+      "request": {
+        "op": "clear",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "item": "b"
+      },
+      "expect": {
+        "status": 200,
+        "rev": 1,
+        "review": {
+          "v": 1,
+          "rev": 1,
+          "scope": null,
+          "note": "",
+          "items": {},
+          "drafts": {}
+        }
+      }
+    },
+    {
+      "name": "clear_conflict_rev",
+      "review_before": {
+        "v": 1,
+        "rev": 1,
+        "scope": null,
+        "note": "",
+        "items": {},
+        "drafts": {}
+      },
+      "request": {
+        "op": "clear",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "item": "a"
+      },
+      "expect": {
+        "status": 409,
+        "code": "conflict",
+        "reason": "rev",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "confirm_scope_drops_unrequired",
+      "review_before": {
+        "v": 1,
+        "rev": 2,
+        "scope": {
+          "hash": "b324680cca9f0293edceed8defb1037b8ea994104a1b7e75df4b9bb9936c4319",
+          "purpose": "release"
+        },
+        "note": "",
+        "items": {
+          "a": {
+            "decision": "approve",
+            "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+            "via": "host",
+            "at": 1764700000000,
+            "marks": []
+          },
+          "old": {
+            "decision": "approve",
+            "sha256": "f0aa0c9b46c83a80c4d476ccfedca928160d7132d3aa1d91903fe8c55b8eaad9",
+            "via": "host",
+            "at": 1764700000000,
+            "marks": []
+          }
+        },
+        "drafts": {}
+      },
+      "request": {
+        "op": "confirm-scope",
+        "manifest": "r/zenbundle.json",
+        "rev": 2,
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c"
+      },
+      "expect": {
+        "status": 200,
+        "rev": 3,
+        "review": {
+          "v": 1,
+          "rev": 3,
+          "scope": {
+            "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+            "purpose": "release"
+          },
+          "note": "",
+          "items": {
+            "a": {
+              "decision": "approve",
+              "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+              "via": "host",
+              "at": 1764700000000,
+              "marks": []
+            }
+          },
+          "drafts": {}
+        }
+      }
+    },
+    {
+      "name": "confirm_scope_mismatch",
+      "review_before": {
+        "v": 1,
+        "rev": 2,
+        "scope": {
+          "hash": "b324680cca9f0293edceed8defb1037b8ea994104a1b7e75df4b9bb9936c4319",
+          "purpose": "release"
+        },
+        "note": "",
+        "items": {},
+        "drafts": {}
+      },
+      "request": {
+        "op": "confirm-scope",
+        "manifest": "r/zenbundle.json",
+        "rev": 2,
+        "scopeHash": "b324680cca9f0293edceed8defb1037b8ea994104a1b7e75df4b9bb9936c4319"
+      },
+      "expect": {
+        "status": 409,
+        "code": "conflict",
+        "reason": "scope_changed",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "note_set",
+      "review_before": null,
+      "request": {
+        "op": "note",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "note": "ship after fixes"
+      },
+      "expect": {
+        "status": 200,
+        "rev": 1,
+        "review": {
+          "v": 1,
+          "rev": 1,
+          "scope": null,
+          "note": "ship after fixes",
+          "items": {},
+          "drafts": {}
+        }
+      }
+    },
+    {
+      "name": "note_too_long",
+      "review_before": null,
+      "request": {
+        "op": "note",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "note": {
+          "$repeat": [
+            "x",
+            501
+          ]
+        }
+      },
+      "expect": {
+        "status": 422,
+        "code": "too_long"
+      }
+    },
+    {
+      "name": "guard_noauth_first",
+      "context": {
+        "auth_mode": "noauth"
+      },
+      "review_before": null,
+      "request": {
+        "op": "decide"
+      },
+      "expect": {
+        "status": 403,
+        "code": "review_requires_auth"
+      }
+    },
+    {
+      "name": "guard_missing_x_zen_request",
+      "context": {
+        "headers": {
+          "X-Zen-Request": null
+        }
+      },
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 403,
+        "code": "csrf_header_required",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "guard_wrong_content_type",
+      "context": {
+        "headers": {
+          "Content-Type": "text/plain"
+        }
+      },
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 403,
+        "code": "csrf_header_required",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "guard_origin_null",
+      "context": {
+        "headers": {
+          "Origin": "null"
+        }
+      },
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 403,
+        "code": "origin_rejected",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "guard_origin_foreign",
+      "context": {
+        "headers": {
+          "Origin": "https://evil.example"
+        }
+      },
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 403,
+        "code": "origin_rejected",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "guard_no_origin_cookie_only",
+      "context": {
+        "credential": "cookie",
+        "headers": {
+          "Origin": null
+        }
+      },
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 403,
+        "code": "origin_rejected",
+        "store_unchanged": true
+      }
+    },
+    {
+      "name": "guard_no_origin_bearer_ok",
+      "context": {
+        "credential": "bearer",
+        "headers": {
+          "Origin": null
+        }
+      },
+      "review_before": null,
+      "request": {
+        "op": "decide",
+        "manifest": "r/zenbundle.json",
+        "rev": 0,
+        "manifestVersion": "e56a4770a3455c70285a6dbaa68f24c42931c91029d9f0ccc7b6f69966c699d1",
+        "scopeHash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+        "item": "a",
+        "decision": "approve",
+        "expectedAssetHash": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+        "marksRev": 0
+      },
+      "expect": {
+        "status": 200,
+        "rev": 1,
+        "review": {
+          "v": 1,
+          "rev": 1,
+          "scope": {
+            "hash": "77e14b04c99f5e6e495e5c87a0f0ecb3052dde904a27a4e0e3a6c4608b264f8c",
+            "purpose": "release"
+          },
+          "note": "",
+          "items": {
+            "a": {
+              "decision": "approve",
+              "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+              "via": "host",
+              "at": 1764700000000,
+              "marks": []
+            }
+          },
+          "drafts": {}
+        }
+      }
+    }
+  ],
+  "marks": [
+    {
+      "name": "add_audio",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 200,
+        "item": "a",
+        "marksRev": 1,
+        "marks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "note": "click",
+            "at": 1764700000000,
+            "start_ms": 100,
+            "end_ms": 200
+          }
+        ],
+        "review_rev": 0
+      }
+    },
+    {
+      "name": "add_does_not_change_rev",
+      "review_before": {
+        "v": 1,
+        "rev": 5,
+        "scope": null,
+        "note": "",
+        "items": {},
+        "drafts": {}
+      },
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 200,
+        "item": "a",
+        "marksRev": 1,
+        "marks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "note": "click",
+            "at": 1764700000000,
+            "start_ms": 100,
+            "end_ms": 200
+          }
+        ],
+        "review_rev": 5
+      }
+    },
+    {
+      "name": "add_idempotent_same_fields",
+      "review_before": {
+        "v": 1,
+        "rev": 5,
+        "scope": null,
+        "note": "",
+        "items": {},
+        "drafts": {
+          "a": {
+            "marksRev": 1,
+            "marks": [
+              {
+                "id": "00000000-0000-4000-8000-000000000001",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              }
+            ]
+          }
+        }
+      },
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 200,
+        "item": "a",
+        "marksRev": 1,
+        "marks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "note": "click",
+            "at": 1764700000000,
+            "start_ms": 100,
+            "end_ms": 200
+          }
+        ],
+        "review_rev": 5
+      }
+    },
+    {
+      "name": "add_conflict_different_fields",
+      "review_before": {
+        "v": 1,
+        "rev": 5,
+        "scope": null,
+        "note": "",
+        "items": {},
+        "drafts": {
+          "a": {
+            "marksRev": 1,
+            "marks": [
+              {
+                "id": "00000000-0000-4000-8000-000000000001",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              }
+            ]
+          }
+        }
+      },
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "other",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 422,
+        "code": "mark_conflict"
+      }
+    },
+    {
+      "name": "update_existing",
+      "review_before": {
+        "v": 1,
+        "rev": 5,
+        "scope": null,
+        "note": "",
+        "items": {},
+        "drafts": {
+          "a": {
+            "marksRev": 1,
+            "marks": [
+              {
+                "id": "00000000-0000-4000-8000-000000000001",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              }
+            ]
+          }
+        }
+      },
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "update",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "pop",
+        "by": "user",
+        "start_ms": 150,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 200,
+        "item": "a",
+        "marksRev": 2,
+        "marks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "note": "pop",
+            "at": 1764700000000,
+            "start_ms": 150,
+            "end_ms": 200
+          }
+        ],
+        "review_rev": 5
+      }
+    },
+    {
+      "name": "update_unknown",
+      "review_before": {
+        "v": 1,
+        "rev": 5,
+        "scope": null,
+        "note": "",
+        "items": {},
+        "drafts": {
+          "a": {
+            "marksRev": 1,
+            "marks": [
+              {
+                "id": "00000000-0000-4000-8000-000000000001",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              }
+            ]
+          }
+        }
+      },
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "update",
+        "markId": "00000000-0000-4000-8000-000000000002",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 404,
+        "code": "mark_not_found"
+      }
+    },
+    {
+      "name": "delete_existing",
+      "review_before": {
+        "v": 1,
+        "rev": 5,
+        "scope": null,
+        "note": "",
+        "items": {},
+        "drafts": {
+          "a": {
+            "marksRev": 1,
+            "marks": [
+              {
+                "id": "00000000-0000-4000-8000-000000000001",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              }
+            ]
+          }
+        }
+      },
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "delete",
+        "markId": "00000000-0000-4000-8000-000000000001"
+      },
+      "expect": {
+        "status": 200,
+        "item": "a",
+        "marksRev": 2,
+        "marks": [],
+        "review_rev": 5
+      }
+    },
+    {
+      "name": "delete_unknown_noop",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "delete",
+        "markId": "00000000-0000-4000-8000-000000000002"
+      },
+      "expect": {
+        "status": 200,
+        "item": "a",
+        "marksRev": 0,
+        "marks": [],
+        "review_rev": 0
+      }
+    },
+    {
+      "name": "audio_start_only",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100
+      },
+      "expect": {
+        "status": 200,
+        "item": "a",
+        "marksRev": 1,
+        "marks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "note": "click",
+            "at": 1764700000000,
+            "start_ms": 100
+          }
+        ],
+        "review_rev": 0
+      }
+    },
+    {
+      "name": "audio_compare_with_other_item",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200,
+        "compareWith": "b"
+      },
+      "expect": {
+        "status": 200,
+        "item": "a",
+        "marksRev": 1,
+        "marks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "note": "click",
+            "at": 1764700000000,
+            "start_ms": 100,
+            "end_ms": 200,
+            "compareWith": "b"
+          }
+        ],
+        "review_rev": 0
+      }
+    },
+    {
+      "name": "audio_compare_with_reference_item",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200,
+        "compareWith": "ref"
+      },
+      "expect": {
+        "status": 200,
+        "item": "a",
+        "marksRev": 1,
+        "marks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "note": "click",
+            "at": 1764700000000,
+            "start_ms": 100,
+            "end_ms": 200,
+            "compareWith": "ref"
+          }
+        ],
+        "review_rev": 0
+      }
+    },
+    {
+      "name": "audio_end_at_duration",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 1000
+      },
+      "expect": {
+        "status": 200,
+        "item": "a",
+        "marksRev": 1,
+        "marks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "note": "click",
+            "at": 1764700000000,
+            "start_ms": 100,
+            "end_ms": 1000
+          }
+        ],
+        "review_rev": 0
+      }
+    },
+    {
+      "name": "audio_end_before_start",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 300,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 422,
+        "code": "bad_mark"
+      }
+    },
+    {
+      "name": "audio_over_duration",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 1001
+      },
+      "expect": {
+        "status": 422,
+        "code": "bad_mark"
+      }
+    },
+    {
+      "name": "audio_missing_start",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user"
+      },
+      "expect": {
+        "status": 422,
+        "code": "bad_mark"
+      }
+    },
+    {
+      "name": "audio_compare_with_self",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200,
+        "compareWith": "a"
+      },
+      "expect": {
+        "status": 422,
+        "code": "bad_mark"
+      }
+    },
+    {
+      "name": "audio_compare_with_unknown",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200,
+        "compareWith": "zzz"
+      },
+      "expect": {
+        "status": 422,
+        "code": "bad_mark"
+      }
+    },
+    {
+      "name": "audio_image_field_rejected",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200,
+        "x": 0.1
+      },
+      "expect": {
+        "status": 422,
+        "code": "bad_mark"
+      }
+    },
+    {
+      "name": "image_region_on_reference_item",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "ref",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "x": 0.1,
+        "y": 0.2,
+        "w": 0.5,
+        "h": 0.5
+      },
+      "expect": {
+        "status": 200,
+        "item": "ref",
+        "marksRev": 1,
+        "marks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "note": "click",
+            "at": 1764700000000,
+            "x": 0.1,
+            "y": 0.2,
+            "w": 0.5,
+            "h": 0.5
+          }
+        ],
+        "review_rev": 0
+      }
+    },
+    {
+      "name": "image_no_position",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "ref",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user"
+      },
+      "expect": {
+        "status": 200,
+        "item": "ref",
+        "marksRev": 1,
+        "marks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "note": "click",
+            "at": 1764700000000
+          }
+        ],
+        "review_rev": 0
+      }
+    },
+    {
+      "name": "image_partial_region",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "ref",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "x": 0.1
+      },
+      "expect": {
+        "status": 422,
+        "code": "bad_mark"
+      }
+    },
+    {
+      "name": "image_region_overflow",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "ref",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "x": 0.6,
+        "y": 0.0,
+        "w": 0.5,
+        "h": 0.5
+      },
+      "expect": {
+        "status": 422,
+        "code": "bad_mark"
+      }
+    },
+    {
+      "name": "image_zero_width",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "ref",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "x": 0.0,
+        "y": 0.0,
+        "w": 0.0,
+        "h": 0.5
+      },
+      "expect": {
+        "status": 422,
+        "code": "bad_mark"
+      }
+    },
+    {
+      "name": "image_frame_rejected",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "ref",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "frame": 1
+      },
+      "expect": {
+        "status": 422,
+        "code": "bad_mark"
+      }
+    },
+    {
+      "name": "model_point",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "mdl",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "x": 1.5,
+        "y": -2,
+        "z": 0
+      },
+      "expect": {
+        "status": 200,
+        "item": "mdl",
+        "marksRev": 1,
+        "marks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "note": "click",
+            "at": 1764700000000,
+            "x": 1.5,
+            "y": -2,
+            "z": 0
+          }
+        ],
+        "review_rev": 0
+      }
+    },
+    {
+      "name": "model_partial_point",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "mdl",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "x": 1.5
+      },
+      "expect": {
+        "status": 422,
+        "code": "bad_mark"
+      }
+    },
+    {
+      "name": "note_blank",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "  ",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 422,
+        "code": "bad_mark"
+      }
+    },
+    {
+      "name": "note_200_ok",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": {
+          "$repeat": [
+            "音",
+            200
+          ]
+        },
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 200,
+        "item": "a",
+        "marksRev": 1,
+        "marks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "by": "user",
+            "note": {
+              "$repeat": [
+                "音",
+                200
+              ]
+            },
+            "at": 1764700000000,
+            "start_ms": 100,
+            "end_ms": 200
+          }
+        ],
+        "review_rev": 0
+      }
+    },
+    {
+      "name": "note_201_too_long",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": {
+          "$repeat": [
+            "音",
+            201
+          ]
+        },
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 422,
+        "code": "too_long"
+      }
+    },
+    {
+      "name": "ninth_mark_rejected",
+      "review_before": {
+        "v": 1,
+        "rev": 0,
+        "scope": null,
+        "note": "",
+        "items": {},
+        "drafts": {
+          "a": {
+            "marksRev": 8,
+            "marks": [
+              {
+                "id": "00000000-0000-4000-8000-000000000010",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000011",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000012",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000013",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000014",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000015",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000016",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000017",
+                "by": "user",
+                "note": "click",
+                "at": 1764700000000,
+                "start_ms": 100,
+                "end_ms": 200
+              }
+            ]
+          }
+        }
+      },
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 422,
+        "code": "too_many_marks"
+      }
+    },
+    {
+      "name": "bad_mark_id_uppercase",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-800A-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 400,
+        "code": "bad_request"
+      }
+    },
+    {
+      "name": "bad_mark_id_not_uuid",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "mark-1",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 400,
+        "code": "bad_request"
+      }
+    },
+    {
+      "name": "bad_by",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "agent",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 400,
+        "code": "bad_request"
+      }
+    },
+    {
+      "name": "page_author",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "page",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 200,
+        "item": "a",
+        "marksRev": 1,
+        "marks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "by": "page",
+            "note": "click",
+            "at": 1764700000000,
+            "start_ms": 100,
+            "end_ms": 200
+          }
+        ],
+        "review_rev": 0
+      }
+    },
+    {
+      "name": "unknown_item",
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "zzz",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user"
+      },
+      "expect": {
+        "status": 422,
+        "code": "item_not_found"
+      }
+    },
+    {
+      "name": "marks_review_not_enabled",
+      "tree_overrides": {
+        "r/zenbundle.json": "{\"schema\":\"zennotes.bundle/v1\",\"title\":\"Review fixture\",\"items\":[{\"id\":\"a\",\"asset\":\"a.wav\",\"sha256\":\"b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4\",\"duration_ms\":1000},{\"id\":\"b\",\"asset\":\"b.wav\",\"sha256\":\"f0aa0c9b46c83a80c4d476ccfedca928160d7132d3aa1d91903fe8c55b8eaad9\"},{\"id\":\"ref\",\"asset\":\"ref.png\",\"sha256\":\"36f81a075d336bdc598a543bace607cdaf6a0245a0e29613916421e4eebc029a\"},{\"id\":\"mdl\",\"asset\":\"mdl.glb\",\"sha256\":\"c1d5d1d4ca0d1ea8d1c87c85ab6cdc79a5b5668a74758d8635a5fef4ba2250c2\"}]}"
+      },
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 422,
+        "code": "review_not_enabled"
+      }
+    },
+    {
+      "name": "marks_noauth",
+      "context": {
+        "auth_mode": "noauth"
+      },
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 403,
+        "code": "review_requires_auth"
+      }
+    },
+    {
+      "name": "marks_origin_null",
+      "context": {
+        "headers": {
+          "Origin": "null"
+        }
+      },
+      "review_before": null,
+      "request": {
+        "manifest": "r/zenbundle.json",
+        "item": "a",
+        "op": "add",
+        "markId": "00000000-0000-4000-8000-000000000001",
+        "note": "click",
+        "by": "user",
+        "start_ms": 100,
+        "end_ms": 200
+      },
+      "expect": {
+        "status": 403,
+        "code": "origin_rejected",
+        "store_unchanged": true
+      }
+    }
+  ]
+}

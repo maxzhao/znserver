@@ -113,6 +113,10 @@ func (v *Vault) refreshLinks(previous *linkSnapshot, dirty map[string]bool) (*li
 	if sameSettings {
 		matcher = previous.matcher
 	}
+	rootCanonical, err := filepath.EvalSymlinks(v.root)
+	if err != nil {
+		rootCanonical = v.root
+	}
 	next := &linkSnapshot{settings: key, matcher: matcher, files: map[string]*linkFile{}}
 	changed := !sameSettings
 	recentCutoff := time.Now().Add(-time.Second).UnixNano()
@@ -129,22 +133,22 @@ func (v *Vault) refreshLinks(previous *linkSnapshot, dirty map[string]bool) (*li
 		rel, _ := filepath.Rel(v.root, abs)
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if strings.HasPrefix(d.Name(), ".") || linkTrashPath(rel, settings) || matcher.prunes(rel) {
+			if strings.HasPrefix(d.Name(), ".") || IsBundlePrivatePath(rel) || linkTrashPath(rel, settings) || matcher.prunes(rel) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if IsAtomicWriteTempPath(d.Name()) || matcher.excluded(rel) {
+		if IsAtomicWriteTempPath(d.Name()) || IsBundlePrivatePath(rel) || matcher.excluded(rel) {
 			return nil
 		}
 		folder, note := linkNoteFolder(rel, settings)
 		if note {
-			note = strings.EqualFold(filepath.Ext(rel), ".md") || isCanvasName(rel) || isExcalidrawName(rel)
+			note = isFirstClassNoteName(rel)
 		}
 		if !note {
-			// Match ListAssets: Markdown outside a note root isn't an attachment,
-			// nor are database internals, dotfiles or note-like drawings/canvases.
-			if strings.HasPrefix(d.Name(), ".") || strings.EqualFold(filepath.Ext(rel), ".md") || isCanvasName(rel) || isExcalidrawName(rel) {
+			// Match ListAssets: first-class note formats outside a note root
+			// aren't attachments, nor are database internals or dotfiles.
+			if strings.HasPrefix(d.Name(), ".") || isFirstClassNoteName(rel) {
 				return nil
 			}
 			for _, part := range strings.Split(filepath.ToSlash(filepath.Dir(rel)), "/") {
@@ -168,8 +172,12 @@ func (v *Vault) refreshLinks(previous *linkSnapshot, dirty map[string]bool) (*li
 			if e != nil {
 				return nil
 			}
-			targetRel, _ := filepath.Rel(v.root, target)
-			if matcher.excluded(filepath.ToSlash(targetRel)) {
+			targetRel, e := filepath.Rel(rootCanonical, target)
+			if e != nil {
+				return nil
+			}
+			targetRelPosix := filepath.ToSlash(targetRel)
+			if targetRelPosix == "." || strings.HasPrefix(targetRelPosix, "..") || IsBundlePrivatePath(targetRelPosix) || hasDotSegment(targetRelPosix) || matcher.excluded(targetRelPosix) {
 				return nil
 			}
 			info, err = os.Stat(abs)
@@ -337,5 +345,15 @@ func buildLinkIndex(files map[string]*linkFile) *LinkIndex {
 		}
 	}
 	idx.prepareQueries()
+	idx.assets = buildLinkAssets(files, idx)
 	return idx
+}
+
+func hasDotSegment(rel string) bool {
+	for _, seg := range strings.Split(rel, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
 }

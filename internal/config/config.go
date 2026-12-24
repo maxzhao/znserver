@@ -26,6 +26,9 @@ const (
 )
 
 type Config struct {
+	MultiProject        bool     `json:"multiProject,omitempty"`
+	ProjectsFile        string   `json:"projectsFile,omitempty"`
+	GlobalVaultPath     string   `json:"globalVaultPath,omitempty"`
 	VaultPath           string   `json:"vaultPath"`
 	DefaultVaultPath    string   `json:"-"`
 	BrowseRoots         []string `json:"-"`
@@ -53,8 +56,12 @@ type Config struct {
 	PersistSessions bool `json:"-"`
 	// PeersFile is an optional deployment-owned JSON list of sibling servers
 	// (ZENNOTES_PEERS_FILE), read on each GET /api/peers request.
-	ExtensionsGlobalRoot string      `json:"-"`
-	PeersFile            string      `json:"-"`
+	ExtensionsGlobalRoot  string      `json:"-"`
+	ExtensionsGlobalRoots []string    `json:"-"`
+	PeersFile             string      `json:"-"`
+	SupervisorURL        string      `json:"-"`
+	SupervisorToken      string      `json:"-"`
+	MaxaDataDir          string      `json:"maxaDataDir,omitempty"`
 	TrustedProxies       []net.IPNet `json:"-"`
 	VaultFileMode        fs.FileMode `json:"-"`
 	VaultDirMode         fs.FileMode `json:"-"`
@@ -76,6 +83,21 @@ func SessionsPath() string {
 	return filepath.Join(filepath.Dir(configFilePath()), "sessions.json")
 }
 
+// SupervisorInstancePath returns the runtime metadata path for the standalone
+// maxa-supervisor daemon: ${XDG_RUNTIME_DIR:-/run/user/<uid>}/maxa-supervisor/instance.json.
+func SupervisorInstancePath() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
+		if !filepath.IsAbs(xdg) {
+			return ""
+		}
+		return filepath.Join(filepath.Clean(xdg), "maxa-supervisor", "instance.json")
+	}
+	if uid := os.Getuid(); uid >= 0 {
+		return filepath.Join("/run/user", strconv.Itoa(uid), "maxa-supervisor", "instance.json")
+	}
+	return ""
+}
+
 func Load() Config {
 	cfg := Config{
 		Bind:          "127.0.0.1:7878",
@@ -87,6 +109,11 @@ func Load() Config {
 	if raw, err := os.ReadFile(configFilePath()); err == nil {
 		var stored Config
 		if json.Unmarshal(raw, &stored) == nil {
+			cfg.MultiProject = stored.MultiProject
+			cfg.ProjectsFile = stored.ProjectsFile
+			if stored.GlobalVaultPath != "" {
+				cfg.GlobalVaultPath = cleanExpandedPath(stored.GlobalVaultPath)
+			}
 			if stored.VaultPath != "" {
 				cfg.VaultPath = stored.VaultPath
 			}
@@ -99,6 +126,9 @@ func Load() Config {
 			if stored.AuthToken != "" {
 				cfg.AuthToken = stored.AuthToken
 				cfg.AuthTokenSource = AuthTokenSourceConfig
+			}
+			if stored.MaxaDataDir != "" {
+				cfg.MaxaDataDir = stored.MaxaDataDir
 			}
 		}
 	}
@@ -134,6 +164,15 @@ func Load() Config {
 			cfg.AuthTokenSource = AuthTokenSourceFile
 		}
 	}
+	if v := os.Getenv("ZENNOTES_MULTI_PROJECT"); v != "" {
+		cfg.MultiProject = envEnabled("ZENNOTES_MULTI_PROJECT")
+	}
+	if v := os.Getenv("ZENNOTES_PROJECTS_FILE"); v != "" {
+		cfg.ProjectsFile = v
+	}
+	if v := strings.TrimSpace(os.Getenv("ZENNOTES_GLOBAL_VAULT_PATH")); v != "" {
+		cfg.GlobalVaultPath = cleanExpandedPath(v)
+	}
 	cfg.AllowUnscopedBrowse = envEnabled("ZENNOTES_ALLOW_UNSCOPED_BROWSE")
 	cfg.AllowInsecureNoAuth = envEnabled("ZENNOTES_ALLOW_INSECURE_NOAUTH")
 	cfg.DevMode = envEnabled("ZENNOTES_DEV")
@@ -144,6 +183,14 @@ func Load() Config {
 	cfg.PersistSessions = envEnabled("ZENNOTES_PERSIST_SESSIONS")
 	cfg.PeersFile = strings.TrimSpace(os.Getenv("ZENNOTES_PEERS_FILE"))
 	cfg.ExtensionsGlobalRoot = strings.TrimSpace(os.Getenv("ZENNOTES_EXTENSIONS_GLOBAL_ROOT"))
+	cfg.ExtensionsGlobalRoots = parsePathListEnv("ZENNOTES_EXTENSIONS_GLOBAL_ROOTS")
+	cfg.SupervisorURL = strings.TrimSpace(os.Getenv("ZENNOTES_SUPERVISOR_URL"))
+	cfg.SupervisorToken = strings.TrimSpace(os.Getenv("ZENNOTES_SUPERVISOR_TOKEN"))
+	if v := strings.TrimSpace(os.Getenv("ZENNOTES_MAXA_DATA_DIR")); v != "" {
+		cfg.MaxaDataDir = v
+	} else if v := strings.TrimSpace(os.Getenv("MAXA_DATA_DIR")); v != "" {
+		cfg.MaxaDataDir = v
+	}
 	cfg.TrustedProxies = parseCIDRListEnv("ZENNOTES_TRUSTED_PROXIES")
 	if v := parseInt64Env("ZENNOTES_MAX_ASSET_BYTES"); v > 0 {
 		cfg.MaxAssetBytes = v
@@ -157,7 +204,7 @@ func Load() Config {
 	if m, ok := parseFileModeEnv("ZENNOTES_VAULT_DIR_MODE"); ok {
 		cfg.VaultDirMode = m
 	}
-	if cfg.VaultPath == "" {
+	if cfg.VaultPath == "" && !cfg.MultiProject {
 		if cfg.DefaultVaultPath != "" {
 			cfg.VaultPath = cfg.DefaultVaultPath
 		} else {
@@ -213,6 +260,56 @@ func NormalizeBasePath(raw string) string {
 		return ""
 	}
 	return trimmed
+}
+
+// EffectiveExtensionsGlobalRoots returns ordered extension roots (highest priority first),
+// falling back to the legacy single-root ExtensionsGlobalRoot setting.
+func (c Config) EffectiveExtensionsGlobalRoots() []string {
+	if len(c.ExtensionsGlobalRoots) > 0 {
+		out := make([]string, 0, len(c.ExtensionsGlobalRoots))
+		seen := map[string]bool{}
+		for _, raw := range c.ExtensionsGlobalRoots {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" || seen[trimmed] {
+				continue
+			}
+			seen[trimmed] = true
+			out = append(out, trimmed)
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if trimmed := strings.TrimSpace(c.ExtensionsGlobalRoot); trimmed != "" {
+		return []string{trimmed}
+	}
+	return nil
+}
+
+func parsePathListEnv(name string) []string {
+	raw := os.Getenv(name)
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, string(os.PathListSeparator))
+	values := make([]string, 0, len(parts))
+	seen := map[string]bool{}
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
+		}
+		cleaned := cleanExpandedPath(trimmed)
+		if seen[cleaned] {
+			continue
+		}
+		seen[cleaned] = true
+		values = append(values, cleaned)
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	return values
 }
 
 func parseListEnv(name string) []string {
@@ -284,4 +381,51 @@ func parseFileModeEnv(name string) (fs.FileMode, bool) {
 func envEnabled(name string) bool {
 	raw := strings.TrimSpace(strings.ToLower(os.Getenv(name)))
 	return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
+}
+
+// ResolveMaxaDataDir resolves the Maxa data directory using strict precedence:
+// explicit (--data-dir / Config.MaxaDataDir) > ZENNOTES_MAXA_DATA_DIR >
+// MAXA_DATA_DIR > ${XDG_DATA_HOME:-~/.local/share}/${NVIM_APPNAME:-nvim}/maxa.
+func ResolveMaxaDataDir(explicit string) string {
+	candidates := []string{
+		strings.TrimSpace(explicit),
+		strings.TrimSpace(os.Getenv("ZENNOTES_MAXA_DATA_DIR")),
+		strings.TrimSpace(os.Getenv("MAXA_DATA_DIR")),
+	}
+	for _, raw := range candidates {
+		if raw != "" {
+			return cleanExpandedPath(raw)
+		}
+	}
+	xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME"))
+	var base string
+	if xdg != "" {
+		base = cleanExpandedPath(xdg)
+	} else if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		base = filepath.Join(home, ".local", "share")
+	} else {
+		base = filepath.Join(".", ".local", "share")
+	}
+	appName := strings.TrimSpace(os.Getenv("NVIM_APPNAME"))
+	if appName == "" {
+		appName = "nvim"
+	}
+	return cleanExpandedPath(filepath.Join(base, appName, "maxa"))
+}
+
+func cleanExpandedPath(raw string) string {
+	expanded := os.ExpandEnv(strings.TrimSpace(raw))
+	if expanded == "~" || strings.HasPrefix(expanded, "~/") || strings.HasPrefix(expanded, "~\\") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if expanded == "~" {
+				expanded = home
+			} else {
+				expanded = filepath.Join(home, expanded[2:])
+			}
+		}
+	}
+	if abs, err := filepath.Abs(expanded); err == nil {
+		return abs
+	}
+	return filepath.Clean(expanded)
 }

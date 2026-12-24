@@ -1847,3 +1847,95 @@ func TestEmptyTrashRespectsRemappedPath(t *testing.T) {
 		})
 	}
 }
+
+func TestListNotesSkipsUnchangedPersistedMetaCacheAndUpdatesOnDelete(t *testing.T) {
+	t.Setenv("ZEN_PERF_DISABLE_PERSISTED_META_CACHE", "0")
+	root := t.TempDir()
+	v, err := New(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(v.Close)
+	if _, err := v.WriteNote("inbox/a.md", "# A\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.WriteNote("inbox/b.md", "# B\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.ListNotes(); err != nil {
+		t.Fatal(err)
+	}
+	v.Close()
+
+	cachePath := v.noteMetaCachePath()
+	// Stamp the cache file into the past so any rewrite is unambiguous.
+	past := time.Now().Add(-10 * time.Second).Truncate(time.Second)
+	if err := os.Chtimes(cachePath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	infoBefore, err := os.Stat(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unchanged vault: all cache hits + matching signature must skip rewriting.
+	if _, err := v.ListNotes(); err != nil {
+		t.Fatal(err)
+	}
+	v.Close()
+	infoAfter, err := os.Stat(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(infoBefore, infoAfter) || !infoBefore.ModTime().Equal(infoAfter.ModTime()) {
+		t.Fatalf("unchanged ListNotes rewrote note meta cache: before=(%v) after=(%v)", infoBefore.ModTime(), infoAfter.ModTime())
+	}
+
+	// Deleting a note externally shifts note set and must rewrite persisted cache.
+	if err := os.Remove(filepath.Join(root, "inbox/b.md")); err != nil {
+		t.Fatal(err)
+	}
+	notes, err := v.ListNotes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Close()
+	raw, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted persistedNoteMetaCache
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted.Entries) != len(notes) {
+		t.Fatalf("persisted entries = %d, want %d after deletion", len(persisted.Entries), len(notes))
+	}
+	for _, entry := range persisted.Entries {
+		if entry.Path == "inbox/b.md" {
+			t.Fatal("deleted note lingered in persisted meta cache")
+		}
+	}
+
+	// Deleting all remaining notes must also clear the persisted cache entries.
+	for _, n := range notes {
+		if err := os.Remove(filepath.Join(root, filepath.FromSlash(n.Path))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notes, err = v.ListNotes()
+	if err != nil || len(notes) != 0 {
+		t.Fatalf("expected 0 notes, got %d %v", len(notes), err)
+	}
+	v.Close()
+	raw, err = os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted.Entries) != 0 {
+		t.Fatalf("expected 0 persisted entries after full deletion, got %d", len(persisted.Entries))
+	}
+}

@@ -303,6 +303,40 @@ type VaultSettings struct {
 	// and ignored-suggestion hashes). Mirrors shared/ipc.ts VaultSettings.harper;
 	// a first-class field for the same round-trip reason as Tasks above.
 	Harper *HarperSettings `json:"harper,omitempty"`
+	// Per-vault view overrides (#292). Mirrors shared/ipc.ts VaultSettings.view;
+	// persisted as a first-class field so web settings round-trips keep view state.
+	View *VaultViewSettings `json:"view,omitempty"`
+	// Per-vault Atlas topology filtering preferences. Mirrors shared/ipc.ts
+	// VaultSettings.atlas; persisted so project-specific Atlas filters survive
+	// round-trips without losing an explicit empty excludedPresets list.
+	Atlas *AtlasVaultSettings `json:"atlas,omitempty"`
+}
+
+// VaultViewSettings mirrors shared/ipc.ts VaultViewSettings (#292).
+type VaultViewSettings struct {
+	NoteSortOrder        string              `json:"noteSortOrder,omitempty"`
+	AssetSortOrder       string              `json:"assetSortOrder,omitempty"`
+	GroupByKind          *bool               `json:"groupByKind,omitempty"`
+	TasksViewMode        string              `json:"tasksViewMode,omitempty"`
+	KanbanGroupBy        string              `json:"kanbanGroupBy,omitempty"`
+	KanbanFolderRoot     string              `json:"kanbanFolderRoot,omitempty"`
+	KanbanColumnTitles   map[string]string   `json:"kanbanColumnTitles,omitempty"`
+	KanbanColumnOrder    map[string][]string `json:"kanbanColumnOrder,omitempty"`
+	KanbanCardOrder      map[string][]string `json:"kanbanCardOrder,omitempty"`
+	KanbanStatuses       []string            `json:"kanbanStatuses,omitzero"`
+	AutoReveal           *bool               `json:"autoReveal,omitempty"`
+	SystemFolderLabels   map[string]any      `json:"systemFolderLabels,omitempty"`
+	UnifiedSidebar       *bool               `json:"unifiedSidebar,omitempty"`
+	SidebarNoteLabelMode string              `json:"sidebarNoteLabelMode,omitempty"`
+}
+
+// AtlasVaultSettings mirrors shared/ipc.ts AtlasVaultSettings.
+// ExcludedPresets uses omitzero so an explicit empty slice [] marshals as []
+// while an unset nil slice is omitted.
+type AtlasVaultSettings struct {
+	ExcludedPresets   []string `json:"excludedPresets,omitzero"`
+	ExcludeGlobs      []string `json:"excludeGlobs,omitempty"`
+	HideIsolatedNodes *bool    `json:"hideIsolatedNodes,omitempty"`
 }
 
 // HarperSettings mirrors shared/ipc.ts VaultSettings.harper. IgnoredLints are
@@ -395,6 +429,26 @@ type AssetMeta struct {
 	SiblingOrder int      `json:"siblingOrder"`
 	Size         int64    `json:"size"`
 	UpdatedAt    int64    `json:"updatedAt"`
+	UsedCount    int      `json:"usedCount"`
+	UsedIn       []string `json:"usedIn,omitempty"`
+}
+
+// AssetQueryOptions configures paginated asset listing via QueryAssets.
+type AssetQueryOptions struct {
+	Cursor string
+	Limit  int
+	Kinds  []string
+	Query  string
+	Sort   string
+	Order  string
+}
+
+// AssetQueryResult holds a paginated page of assets plus total/faceted counts.
+type AssetQueryResult struct {
+	Items        []AssetMeta    `json:"items"`
+	NextCursor   *string        `json:"nextCursor"`
+	Total        int            `json:"total"`
+	CountsByKind map[string]int `json:"countsByKind"`
 }
 
 // DeletedAsset — mirrors shared/ipc.ts DeletedAsset. The meta file it is

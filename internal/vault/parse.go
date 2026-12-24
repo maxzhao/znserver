@@ -70,6 +70,29 @@ var (
 	wsCollapseRe  = regexp.MustCompile(`\s+`)
 )
 
+var mermaidTitleCommentRe = regexp.MustCompile(`(?i)^%%\s*title\s*:\s*(.+)$`)
+
+// mermaidDisplayTitle extracts an optional leading `%% title: <标题>` comment
+// before the first diagram statement, falling back to the filename stem.
+func mermaidDisplayTitle(body, fallback string) string {
+	trimmedBody := strings.TrimPrefix(strings.ReplaceAll(body, "\r\n", "\n"), "\ufeff")
+	for _, rawLine := range strings.Split(trimmedBody, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "%%") {
+			break
+		}
+		if m := mermaidTitleCommentRe.FindStringSubmatch(line); len(m) >= 2 {
+			if title := strings.TrimSpace(m[1]); title != "" {
+				return title
+			}
+		}
+	}
+	return fallback
+}
+
 var attachmentExts = map[string]bool{
 	".apng": true, ".avif": true, ".gif": true, ".jpeg": true, ".jpg": true,
 	".png": true, ".svg": true, ".webp": true, ".pdf": true,

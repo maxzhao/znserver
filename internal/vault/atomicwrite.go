@@ -169,3 +169,22 @@ func resolveLinkTarget(abs string) (string, error) {
 	}
 	return filepath.Join(filepath.Dir(abs), dest), nil
 }
+
+// WriteFileAtomicRoot replaces a file through an already-open directory. Unlike
+// normal note writes, replacement is of the directory entry, not a link target.
+func WriteFileAtomicRoot(root *os.Root, name string, data []byte, mode fs.FileMode) error {
+	temp := fmt.Sprintf("%s.%d.%d.tmp", name, os.Getpid(), time.Now().UnixNano())
+	f, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(temp)
+	err = writeAndSync(f, data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return renameWithRetry(temp, name, root.Rename, time.Sleep)
+}

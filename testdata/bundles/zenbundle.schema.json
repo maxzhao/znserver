@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zennotes.local/schemas/zennotes.bundle/v1/zenbundle.schema.json",
+  "title": "zennotes.bundle/v1 manifest (zenbundle.json)",
+  "description": "Field shape of docs/bundles.md 1.2. Necessary, not sufficient: id uniqueness, cross-field rules, duplicate keys, integer lexical form, size, path rules and recognition order are defined by docs/bundles.md and manifest-vectors.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "title", "items"],
+  "properties": {
+    "schema": {"const": "zennotes.bundle/v1"},
+    "title": {"$ref": "#/$defs/text120"},
+    "entry": {"allOf": [{"$ref": "#/$defs/path"}, {"pattern": "[.][Hh][Tt][Mm][Ll]$"}]},
+    "source": {"$ref": "#/$defs/path"},
+    "items": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"$ref": "#/$defs/item"}},
+    "review": {"$ref": "#/$defs/review"}
+  },
+  "$defs": {
+    "text120": {"type": "string", "minLength": 1, "maxLength": 120},
+    "path": {"type": "string", "minLength": 1},
+    "nonNegInt": {"type": "integer", "minimum": 0},
+    "decision": {"enum": ["approve", "revise", "reject"]},
+    "item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "asset", "sha256"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"},
+        "asset": {"$ref": "#/$defs/path"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "label": {"$ref": "#/$defs/text120"},
+        "kind": {"enum": ["audio", "image", "video", "sprite", "model", "file"]},
+        "review": {"enum": ["required", "reference"]},
+        "duration_ms": {"$ref": "#/$defs/nonNegInt"},
+        "cues": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["start_ms", "label"],
+            "properties": {
+              "start_ms": {"$ref": "#/$defs/nonNegInt"},
+              "label": {"type": "string", "minLength": 1, "maxLength": 60}
+            }
+          }
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["purpose", "label", "decisions", "note_required"],
+      "properties": {
+        "purpose": {"enum": ["release", "final"]},
+        "label": {"$ref": "#/$defs/text120"},
+        "decisions": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/decision"},
+          "contains": {"const": "approve"}
+        },
+        "note_required": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/decision"}}
+      }
+    }
+  }
+}

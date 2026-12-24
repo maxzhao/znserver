@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zennotes.local/schemas/zennotes.bundle/v1/review.schema.json",
+  "title": "zennotes.bundle/v1 authoritative review store (.zenbundle/review.json)",
+  "description": "docs/bundles.md 2. Decision keys are item ids; via=ask requires ask_ref and via=host forbids it. Absent file equals {v:1,rev:0,scope:null,note:'',items:{},drafts:{}}.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "rev", "scope", "note", "items", "drafts"],
+  "properties": {
+    "v": {"const": 1},
+    "rev": {"$ref": "#/$defs/nonNegInt"},
+    "scope": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["hash", "purpose"],
+          "properties": {
+            "hash": {"$ref": "#/$defs/hex64"},
+            "purpose": {"enum": ["release", "final"]}
+          }
+        }
+      ]
+    },
+    "note": {"type": "string", "maxLength": 500},
+    "items": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {"$ref": "#/$defs/decisionRecord"}
+    },
+    "drafts": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["marksRev", "marks"],
+        "properties": {
+          "marksRev": {"$ref": "#/$defs/nonNegInt"},
+          "marks": {"$ref": "#/$defs/marks"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "nonNegInt": {"type": "integer", "minimum": 0},
+    "hex64": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"},
+    "number": {"type": "number"},
+    "decisionRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decision", "sha256", "via", "at", "marks"],
+      "properties": {
+        "decision": {"enum": ["approve", "revise", "reject"]},
+        "sha256": {"$ref": "#/$defs/hex64"},
+        "note": {"type": "string", "minLength": 1, "maxLength": 500},
+        "via": {"enum": ["host", "ask"]},
+        "ask_ref": {"type": "string", "minLength": 1, "maxLength": 200},
+        "at": {"$ref": "#/$defs/nonNegInt"},
+        "marks": {"$ref": "#/$defs/marks"}
+      },
+      "if": {"properties": {"via": {"const": "ask"}}},
+      "then": {"required": ["ask_ref"]},
+      "else": {"not": {"required": ["ask_ref"]}}
+    },
+    "marks": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/mark"}},
+    "mark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "by", "note", "at"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+        "by": {"enum": ["user", "page"]},
+        "note": {"type": "string", "minLength": 1, "maxLength": 200},
+        "at": {"$ref": "#/$defs/nonNegInt"},
+        "start_ms": {"$ref": "#/$defs/nonNegInt"},
+        "end_ms": {"$ref": "#/$defs/nonNegInt"},
+        "compareWith": {"$ref": "#/$defs/id"},
+        "frame": {"$ref": "#/$defs/nonNegInt"},
+        "x": {"$ref": "#/$defs/number"},
+        "y": {"$ref": "#/$defs/number"},
+        "z": {"$ref": "#/$defs/number"},
+        "w": {"$ref": "#/$defs/number"},
+        "h": {"$ref": "#/$defs/number"}
+      }
+    }
+  }
+}

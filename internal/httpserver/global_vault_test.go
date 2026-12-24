@@ -1,0 +1,318 @@
+package httpserver
+
+import (
+	"bytes"
+	"encoding/json"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/ZenNotes/znserver/internal/config"
+	"github.com/ZenNotes/znserver/internal/vault"
+)
+
+func TestMultiProjectGlobalVaultMountAndDualExtensionRoots(t *testing.T) {
+	// Set up one registered business project (alpha).
+	alphaRoot := t.TempDir()
+	alphaVault, err := vault.New(filepath.Join(alphaRoot, ".maxa"), vault.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(alphaVault.Close)
+	extAppliedPolicy(t, alphaRoot)
+
+	// Set up a separate personal global vault (not registered in projects.json).
+	globalRoot := t.TempDir()
+	gv, err := vault.New(globalRoot, vault.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gv.Close()
+	extWrite(t, filepath.Join(globalRoot, "_meta.yaml"), "name: 全局知识库\n")
+	extWrite(t, filepath.Join(globalRoot, "AGENTS.md"), "# Personal Memory\n- Prefer Go tests.\n")
+
+	// Set up dual global extension roots: user overrides builtin.
+	userExtRoot := t.TempDir()
+	builtinExtRoot := t.TempDir()
+	extWrite(t, filepath.Join(builtinExtRoot, "shared-tool/web/extension.json"),
+		`{"schema":1,"scope":"singleton","title":"Builtin Shared","module":"main.mjs","views":[{"id":"home","title":"Home"}]}`)
+	extWrite(t, filepath.Join(builtinExtRoot, "shared-tool/web/main.mjs"), "export default 'builtin'")
+	extWrite(t, filepath.Join(userExtRoot, "shared-tool/web/extension.json"),
+		`{"schema":1,"scope":"singleton","title":"User Shared","module":"main.mjs","views":[{"id":"home","title":"Home"}]}`)
+	extWrite(t, filepath.Join(userExtRoot, "shared-tool/web/main.mjs"), "export default 'user'")
+	extWrite(t, filepath.Join(builtinExtRoot, "builtin-only/web/extension.json"),
+		`{"schema":1,"scope":"singleton","title":"Builtin Only","module":"main.mjs","views":[{"id":"panel","title":"Panel"}]}`)
+	extWrite(t, filepath.Join(builtinExtRoot, "builtin-only/web/main.mjs"), "export default 'only'")
+	// Global-vault workspace extension (scope=project, global_vault=true) allowed on / with {project_root}.
+	extWrite(t, filepath.Join(builtinExtRoot, "task-board/web/extension.json"),
+		`{"schema":1,"scope":"project","global_vault":true,"title":"Global Tasks","module":"main.mjs","views":[{"id":"board","title":"Board"}],"service":{"command":["sh","-c","echo {project_root}"],"health":"/health"}}`)
+	extWrite(t, filepath.Join(builtinExtRoot, "task-board/web/main.mjs"), "export default 'tasks'")
+	extWrite(t, filepath.Join(builtinExtRoot, "proj-ext/web/extension.json"),
+		`{"schema":1,"title":"Builtin Proj Ext","module":"main.mjs","views":[{"id":"v","title":"V"}]}`)
+	extWrite(t, filepath.Join(builtinExtRoot, "proj-ext/web/main.mjs"), "export default 'bp'")
+	extWrite(t, filepath.Join(userExtRoot, "proj-ext/web/extension.json"),
+		`{"schema":1,"title":"User Proj Ext","module":"main.mjs","views":[{"id":"v","title":"V"}]}`)
+	extWrite(t, filepath.Join(userExtRoot, "proj-ext/web/main.mjs"), "export default 'up'")
+
+	reg := &ProjectRegistry{
+		Schema:   1,
+		Projects: []RegisteredProject{{ProjectID: "alpha", Slug: "alpha", Name: "Alpha", ProjectRoot: alphaRoot, Enabled: true}},
+	}
+	regPath := filepath.Join(t.TempDir(), "projects.json")
+	saveTestRegistry(t, regPath, reg)
+
+	t.Setenv("ZENNOTES_GLOBAL_VAULT_PATH", globalRoot)
+	static := fstest.MapFS{"index.html": {Data: []byte("<html><head></head><body>shell</body></html>")}}
+	s, err := NewMultiProject(static, config.Config{
+		MultiProject:          true,
+		ProjectsFile:          regPath,
+		GlobalVaultPath:       globalRoot,
+		ExtensionsGlobalRoots: []string{userExtRoot, builtinExtRoot},
+		AuthToken:             "host-test-token",
+		Bind:                  "127.0.0.1:7878",
+		MaxNoteBytes:          1024 * 1024,
+		MaxAssetBytes:         1024 * 1024,
+		DisableWatcher:        true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Router())
+	t.Cleanup(func() { s.Close(); ts.Close() })
+
+	// Auth required on root global vault endpoints.
+	expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/notes", "", false), 401)
+	expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/maxa/activity-order", "", false), 401)
+
+	// /api/workspace reports has_global_vault: true on root.
+	wsRaw := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/workspace", "", true), 200)
+	var ws map[string]any
+	if err := json.Unmarshal([]byte(wsRaw), &ws); err != nil {
+		t.Fatal(err)
+	}
+	if ws["scope"] != "global" || ws["has_global_vault"] != true {
+		t.Fatalf("unexpected workspace: %+v", ws)
+	}
+
+	// /api/projects strictly contains only projects.json entries, never the global vault.
+	projRaw := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/projects", "", true), 200)
+	if strings.Contains(projRaw, globalRoot) || strings.Contains(projRaw, "全局知识库") {
+		t.Fatalf("global vault leaked into /api/projects: %s", projRaw)
+	}
+	var projResp struct {
+		Projects []map[string]any `json:"projects"`
+	}
+	if err := json.Unmarshal([]byte(projRaw), &projResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(projResp.Projects) != 1 || projResp.Projects[0]["slug"] != "alpha" {
+		t.Fatalf("unexpected projects: %+v", projResp.Projects)
+	}
+
+	// Root notes, search, tasks, comments, links, assets, activity-order.
+	expectMultiStatus(t, multiRequest(t, http.DefaultClient, "POST", ts.URL+"/api/notes/write",
+		`{"path":"inbox/global-note.md","body":"See [[AGENTS]]\n- [ ] Cross-project todo\nUniqueGlobalToken42"}`, true), 200)
+	readNote := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/notes/read?path=inbox/global-note.md", "", true), 200)
+	if !strings.Contains(readNote, "UniqueGlobalToken42") {
+		t.Fatalf("unexpected readNote: %s", readNote)
+	}
+	searchRaw := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/search/text?q=UniqueGlobalToken42", "", true), 200)
+	if !strings.Contains(searchRaw, "global-note.md") {
+		t.Fatalf("unexpected search result: %s", searchRaw)
+	}
+	tasksRaw := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/tasks", "", true), 200)
+	if !strings.Contains(tasksRaw, "Cross-project todo") {
+		t.Fatalf("unexpected tasks result: %s", tasksRaw)
+	}
+	linksRaw := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/links/outgoing?path=inbox/global-note.md", "", true), 200)
+	if !strings.Contains(linksRaw, "AGENTS") {
+		t.Fatalf("unexpected outgoing links: %s", linksRaw)
+	}
+	// Upload asset to root global vault.
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	fw, err := mw.CreateFormFile("file", "hello.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("global-asset-body"))
+	_ = mw.Close()
+	upReq, err := http.NewRequest("POST", ts.URL+"/api/assets/upload", &mpBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upReq.Header.Set("Authorization", "Bearer host-test-token")
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upRes, err := http.DefaultClient.Do(upReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upBody := expectMultiStatus(t, upRes, 200)
+	var upJSON map[string]any
+	if err := json.Unmarshal([]byte(upBody), &upJSON); err != nil {
+		t.Fatal(err)
+	}
+	assetPath, _ := upJSON["path"].(string)
+	if assetPath == "" {
+		t.Fatalf("missing uploaded asset path: %s", upBody)
+	}
+	rawAsset := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/assets/raw?path="+assetPath, "", true), 200)
+	if rawAsset != "global-asset-body" {
+		t.Fatalf("unexpected asset body: %q", rawAsset)
+	}
+	// Root activity-order writes are retired (no-op deprecated); GET stays read-only.
+	putOrderRaw := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "PUT", ts.URL+"/api/maxa/activity-order",
+		`{"order":["knowledge","shared-tool/home"]}`, true), 200)
+	if !strings.Contains(putOrderRaw, `"deprecated":true`) {
+		t.Fatalf("expected deprecated flag on PUT: %s", putOrderRaw)
+	}
+	metaDisk, err := os.ReadFile(filepath.Join(globalRoot, "_meta.yaml"))
+	if err != nil || strings.Contains(string(metaDisk), "shared-tool/home") {
+		t.Fatalf("activity order unexpectedly mutated _meta.yaml: %v %s", err, metaDisk)
+	}
+	extWrite(t, filepath.Join(globalRoot, "_meta.yaml"), "name: 全局知识库\nzennotes:\n  activity_order: [knowledge, shared-tool/home]\n")
+	orderRaw := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/maxa/activity-order", "", true), 200)
+	if !strings.Contains(orderRaw, `"shared-tool/home"`) {
+		t.Fatalf("unexpected legacy activity order: %s", orderRaw)
+	}
+	// Vault select stays disabled in multi-project mode.
+	expectMultiStatus(t, multiRequest(t, http.DefaultClient, "POST", ts.URL+"/api/vault/select", `{"path":"/tmp"}`, true), 409)
+
+	// Dual global extension roots: user overrides builtin on / and on /p/alpha/.
+	globalExtRaw := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/ext", "", true), 200)
+	var globalExt struct {
+		Extensions []extension `json:"extensions"`
+	}
+	if err := json.Unmarshal([]byte(globalExtRaw), &globalExt); err != nil {
+		t.Fatal(err)
+	}
+	if len(globalExt.Extensions) != 3 {
+		t.Fatalf("expected 3 global extensions (2 singletons + 1 global_vault), got %+v", globalExt.Extensions)
+	}
+	titles := map[string]string{}
+	for _, e := range globalExt.Extensions {
+		titles[e.Name] = e.Title
+	}
+	if titles["shared-tool"] != "User Shared" || titles["builtin-only"] != "Builtin Only" || titles["task-board"] != "Global Tasks" {
+		t.Fatalf("unexpected global extensions result: %+v", titles)
+	}
+	if _, leaked := titles["proj-ext"]; leaked {
+		t.Fatalf("regular project extension leaked onto /: %+v", globalExt.Extensions)
+	}
+	discovered, err := s.host.globalExtensions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundTaskBoard *extension
+	for i := range discovered {
+		if discovered[i].Name == "task-board" {
+			foundTaskBoard = &discovered[i]
+		}
+	}
+	if foundTaskBoard == nil || foundTaskBoard.Error != nil || foundTaskBoard.project != globalRoot || foundTaskBoard.instanceKey != "global_vault\x00task-board" {
+		t.Fatalf("task-board binding mismatch: %+v (want project=%q)", foundTaskBoard, globalRoot)
+	}
+	// Invalid global_vault on singleton scope fails manifest validation.
+	extWrite(t, filepath.Join(userExtRoot, "bad-gv/web/extension.json"),
+		`{"schema":1,"scope":"singleton","global_vault":true,"title":"Bad","module":"main.mjs","views":[{"id":"v","title":"V"}]}`)
+	extWrite(t, filepath.Join(userExtRoot, "bad-gv/web/main.mjs"), "export default 'bad'")
+	badList, _ := s.host.globalExtensions()
+	foundBad := false
+	for _, e := range badList {
+		if e.Name == "bad-gv" && e.Error != nil && strings.Contains(*e.Error, "global_vault is only allowed for project scope") {
+			foundBad = true
+		}
+	}
+	if !foundBad {
+		t.Fatalf("expected singleton+global_vault validation error, got %+v", badList)
+	}
+	sharedJS := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/ext/shared-tool/web/main.mjs", "", true), 200)
+	if !strings.Contains(sharedJS, "'user'") {
+		t.Fatalf("expected user module content, got %s", sharedJS)
+	}
+
+	projExtRaw := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/p/alpha/api/ext", "", true), 200)
+	var projExt struct {
+		Extensions []extension `json:"extensions"`
+	}
+	if err := json.Unmarshal([]byte(projExtRaw), &projExt); err != nil {
+		t.Fatal(err)
+	}
+	foundProjOverride := false
+	for _, e := range projExt.Extensions {
+		if e.Name == "proj-ext" {
+			foundProjOverride = e.Title == "User Proj Ext"
+		}
+	}
+	if !foundProjOverride {
+		t.Fatalf("expected user proj-ext override on /p/alpha/, got %+v", projExt.Extensions)
+	}
+
+	// eligibleProject rejects HOME and global vault.
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	if err := eligibleProject(fakeHome); err == nil {
+		t.Fatal("eligibleProject accepted HOME")
+	}
+	if err := eligibleProject(globalRoot); err == nil {
+		t.Fatal("eligibleProject accepted GlobalVaultPath")
+	}
+}
+
+func TestMultiProjectGlobalVaultMissingAndFailClosedGuards(t *testing.T) {
+	regPath := filepath.Join(t.TempDir(), "projects.json")
+	saveTestRegistry(t, regPath, &ProjectRegistry{Schema: 1, Projects: []RegisteredProject{}})
+	static := fstest.MapFS{"index.html": {Data: []byte("<html><head></head><body>shell</body></html>")}}
+
+	// Missing GlobalVaultPath gracefully starts with has_global_vault: false and 404 on /api/notes.
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	s, err := NewMultiProject(static, config.Config{
+		MultiProject:    true,
+		ProjectsFile:    regPath,
+		GlobalVaultPath: missing,
+		AuthToken:       "host-test-token",
+		Bind:            "127.0.0.1:7878",
+	})
+	if err != nil {
+		t.Fatalf("missing global vault should not fail startup: %v", err)
+	}
+	ts := httptest.NewServer(s.Router())
+	t.Cleanup(func() { s.Close(); ts.Close() })
+	body := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/workspace", "", true), 200)
+	if !strings.Contains(body, `"has_global_vault":false`) {
+		t.Fatalf("expected has_global_vault:false, got %s", body)
+	}
+	expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/notes", "", true), 404)
+
+	// Symlink GlobalVaultPath fails closed.
+	targetDir := t.TempDir()
+	symPath := filepath.Join(t.TempDir(), "sym-global")
+	if err := os.Symlink(targetDir, symPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewMultiProject(static, config.Config{
+		MultiProject:    true,
+		ProjectsFile:    regPath,
+		GlobalVaultPath: symPath,
+		AuthToken:       "host-test-token",
+	}); err == nil {
+		t.Fatal("symlink GlobalVaultPath must fail closed")
+	}
+
+	// HOME GlobalVaultPath fails closed.
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	if _, err := NewMultiProject(static, config.Config{
+		MultiProject:    true,
+		ProjectsFile:    regPath,
+		GlobalVaultPath: fakeHome,
+		AuthToken:       "host-test-token",
+	}); err == nil {
+		t.Fatal("HOME GlobalVaultPath must fail closed")
+	}
+}

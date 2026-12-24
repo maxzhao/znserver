@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -414,5 +415,194 @@ func TestMaxaTranslationRejectsCacheSymlinks(t *testing.T) {
 	_, err = v.Translate(context.Background(), "note.md", TranslateConfig{})
 	if !errors.As(err, &te) || te.Code != "CACHE_UNREADABLE" {
 		t.Fatal(err)
+	}
+}
+
+func TestVaultExclusionMatcherCachingAndPruning(t *testing.T) {
+	// 1. Cached *ExclusionMatcher stays identical while vault.json is unchanged,
+	// and recompiles when vault.json changes.
+	root := t.TempDir()
+	v, err := New(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(v.Close)
+	_, err = v.SetSettings(VaultSettings{
+		PrimaryNotesLocation: PrimaryNotesInbox,
+		SystemFolderPaths:    map[string]string{"inbox": "01 - Entry", "archive": "cold"},
+		ExcludedPaths: []string{
+			"01 - Entry/hidden/",
+			"!01 - Entry/hidden/**/visualization/**",
+			"01 - Entry/Excluded.base/",
+			"!01 - Entry/Excluded.base/pages/Keep.md",
+			"cold/",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, m1, err := v.getSettingsWithMatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, m2, err := v.getSettingsWithMatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m1 == nil || m1 != m2 {
+		t.Fatalf("expected cached *ExclusionMatcher reuse, got m1=%p m2=%p", m1, m2)
+	}
+
+	writeRaw := func(rel, body string) {
+		t.Helper()
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkdir := func(rel string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(rel)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeRaw("01 - Entry/hidden/no.md", "#secret\n- [ ] hidden task\n")
+	mkdir("01 - Entry/hidden/empty/sub")
+	writeRaw("01 - Entry/hidden/deep/visualization/keep.md", "#visible\n- [ ] visible task\n")
+	mkdir("01 - Entry/visible/sub")
+	writeRaw("01 - Entry/Books.base/pages/Dune.md", "- [ ] dune task\n")
+	writeRaw("01 - Entry/Books.base/data.csv", "id\n1\n")
+	writeRaw("01 - Entry/Excluded.base/pages/Keep.md", "- [ ] base keep\n")
+	writeRaw("01 - Entry/Excluded.base/pages/Drop.md", "- [ ] base drop\n")
+	writeRaw("cold/ignored/note.md", "- [ ] archived excluded\n")
+
+	// Symlink security inside WalkDir (when supported).
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	if err := os.WriteFile(outside, []byte("outside secret\n- [ ] outside task\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		mkdir("01 - Entry/hidden/symonly")
+		_ = os.Symlink(outside, filepath.Join(root, "01 - Entry/hidden/symonly/escape.md"))
+		_ = os.Symlink(outside, filepath.Join(root, "01 - Entry/escape.md"))
+		_ = os.Symlink(filepath.Join(root, "01 - Entry/hidden/no.md"), filepath.Join(root, "01 - Entry/to-hidden.md"))
+		_ = os.Symlink(filepath.Join(root, "01 - Entry/hidden/deep/visualization/keep.md"), filepath.Join(root, "01 - Entry/to-visible.md"))
+	}
+
+	folders, err := v.ListFolders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotFolders := map[string]bool{}
+	for _, f := range folders {
+		gotFolders[string(f.Folder)+":"+f.Subpath] = true
+	}
+	for _, want := range []string{
+		"inbox:hidden",
+		"inbox:hidden/deep",
+		"inbox:hidden/deep/visualization",
+		"inbox:visible",
+		"inbox:visible/sub",
+		"inbox:Books.base",
+		"inbox:Excluded.base",
+	} {
+		if !gotFolders[want] {
+			t.Fatalf("missing folder %q in %v", want, folders)
+		}
+	}
+	for _, forbid := range []string{
+		"inbox:hidden/empty",
+		"inbox:hidden/empty/sub",
+		"inbox:hidden/symonly",
+		"inbox:Books.base/pages",
+		"inbox:Excluded.base/pages",
+		"archive:ignored",
+	} {
+		if gotFolders[forbid] {
+			t.Fatalf("unexpected folder %q in %v", forbid, folders)
+		}
+	}
+
+	notes, err := v.ListNotes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNotes := map[string]bool{}
+	for _, n := range notes {
+		gotNotes[n.Path] = true
+	}
+	for _, want := range []string{
+		"01 - Entry/hidden/deep/visualization/keep.md",
+		"01 - Entry/Books.base/pages/Dune.md",
+		"01 - Entry/Excluded.base/pages/Keep.md",
+	} {
+		if !gotNotes[want] {
+			t.Fatalf("missing note %q in %v", want, gotNotes)
+		}
+	}
+	for _, forbid := range []string{
+		"01 - Entry/hidden/no.md",
+		"01 - Entry/Excluded.base/pages/Drop.md",
+		"cold/ignored/note.md",
+		"01 - Entry/escape.md",
+		"01 - Entry/to-hidden.md",
+		"01 - Entry/hidden/symonly/escape.md",
+	} {
+		if gotNotes[forbid] {
+			t.Fatalf("unexpected note %q in %v", forbid, gotNotes)
+		}
+	}
+	if runtime.GOOS != "windows" && !gotNotes["01 - Entry/to-visible.md"] {
+		t.Fatalf("expected valid internal symlink note in %v", gotNotes)
+	}
+
+	tasks, err := v.ScanTasksWith(ParseTasksOptions{IncludeExcluded: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range tasks {
+		if strings.Contains(task.SourcePath, "hidden/no.md") || strings.Contains(task.SourcePath, "cold/") || strings.Contains(task.SourcePath, "Drop.md") || strings.Contains(task.SourcePath, "escape.md") {
+			t.Fatalf("excluded task leaked: %+v", task)
+		}
+	}
+	if len(tasks) < 3 {
+		t.Fatalf("expected visible tasks including re-included ones, got %+v", tasks)
+	}
+
+	matches, err := v.SearchText("outside secret")
+	if err != nil || len(matches) != 0 {
+		t.Fatalf("escaping symlink matched search: %+v %v", matches, err)
+	}
+
+	// Updating vault.json invalidates and recompiles *ExclusionMatcher.
+	if _, err := v.SetSettings(VaultSettings{
+		PrimaryNotesLocation: PrimaryNotesRoot,
+		ExcludedPaths:        []string{"tmp/", "!tmp/empty-reinclude/"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, m3, err := v.getSettingsWithMatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m3 == m1 {
+		t.Fatal("expected new *ExclusionMatcher after vault.json update")
+	}
+	mkdir("tmp/gone/sub")
+	mkdir("tmp/empty-reinclude")
+	rootFolders, err := v.ListFolders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootFolderSet := map[string]bool{}
+	for _, f := range rootFolders {
+		rootFolderSet[string(f.Folder)+":"+f.Subpath] = true
+	}
+	if !rootFolderSet["inbox:tmp"] || !rootFolderSet["inbox:tmp/empty-reinclude"] || rootFolderSet["inbox:tmp/gone"] {
+		t.Fatalf("unexpected primary-root re-included folders: %v", rootFolders)
 	}
 }

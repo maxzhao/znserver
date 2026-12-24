@@ -1,0 +1,2698 @@
+{
+  "description": "Recognition/validation cases (docs/bundles.md 1.1-1.3). Fixture conventions: README.md.",
+  "fixture": {
+    "tree": {
+      "b/zenbundle.json": {
+        "json": {
+          "schema": "zennotes.bundle/v1",
+          "title": "Base bundle",
+          "entry": "index.html",
+          "items": [
+            {
+              "id": "a",
+              "asset": "a.wav",
+              "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+              "kind": "audio",
+              "duration_ms": 1000,
+              "cues": [
+                {
+                  "start_ms": 0,
+                  "label": "start"
+                }
+              ]
+            },
+            {
+              "id": "img",
+              "asset": "img/p.png",
+              "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+            }
+          ]
+        }
+      },
+      "b/a.wav": "zen-a\n",
+      "b/img/p.png": "zen-img\n",
+      "b/index.html": "<!doctype html><title>b</title>"
+    }
+  },
+  "cases": [
+    {
+      "name": "valid_base",
+      "manifest": "b/zenbundle.json",
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null,
+        "items_exist": {
+          "a": true,
+          "img": true
+        }
+      }
+    },
+    {
+      "name": "valid_with_review",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ],
+            "review": {
+              "purpose": "release",
+              "label": "Release audition",
+              "decisions": [
+                "approve",
+                "revise",
+                "reject"
+              ],
+              "note_required": [
+                "revise",
+                "reject"
+              ]
+            }
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null
+      }
+    },
+    {
+      "name": "valid_review_item_reference_plus_required",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ],
+                "review": "required"
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3",
+                "review": "reference"
+              }
+            ],
+            "review": {
+              "purpose": "release",
+              "label": "Release audition",
+              "decisions": [
+                "approve",
+                "revise",
+                "reject"
+              ],
+              "note_required": [
+                "revise",
+                "reject"
+              ]
+            }
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null
+      }
+    },
+    {
+      "name": "valid_missing_asset_live_state",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/a.wav": null
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null,
+        "items_exist": {
+          "a": false,
+          "img": true
+        }
+      }
+    },
+    {
+      "name": "valid_missing_entry_live_state",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/index.html": null
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null
+      }
+    },
+    {
+      "name": "valid_source_not_checked",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ],
+            "source": "domain/audio-manifest.json"
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null
+      }
+    },
+    {
+      "name": "valid_entry_uppercase_suffix",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "INDEX.HTML",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        },
+        "b/INDEX.HTML": "<p>x</p>"
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null
+      }
+    },
+    {
+      "name": "valid_cue_at_duration",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 1000,
+                    "label": "end"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null
+      }
+    },
+    {
+      "name": "valid_title_120_codepoints",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": {
+              "$repeat": [
+                "试",
+                120
+              ]
+            },
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null
+      }
+    },
+    {
+      "name": "valid_200_items",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "items": {
+              "$items": 200
+            }
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null
+      }
+    },
+    {
+      "name": "valid_exact_262144_bytes",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "pad_json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          },
+          "bytes": 262144
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null
+      }
+    },
+    {
+      "name": "valid_symlink_inside_bundle",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/a.wav": {
+          "symlink": "img/real.wav"
+        },
+        "b/img/real.wav": "zen-a\n"
+      },
+      "requires": [
+        "symlink"
+      ],
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null,
+        "items_exist": {
+          "a": true,
+          "img": true
+        }
+      }
+    },
+    {
+      "name": "valid_note_required_empty",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ],
+            "review": {
+              "purpose": "release",
+              "label": "Release audition",
+              "decisions": [
+                "approve"
+              ],
+              "note_required": []
+            }
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null
+      }
+    },
+    {
+      "name": "not_bundle_case_mismatch",
+      "manifest": "c/ZenBundle.json",
+      "tree_overrides": {
+        "c/ZenBundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        },
+        "c/a.wav": "zen-a\n"
+      },
+      "expect": {
+        "recognized": false,
+        "valid": null,
+        "error": null
+      }
+    },
+    {
+      "name": "not_bundle_dot_directory_invisible",
+      "manifest": ".hidden/b/zenbundle.json",
+      "tree_overrides": {
+        ".hidden/b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        },
+        ".hidden/b/a.wav": "zen-a\n"
+      },
+      "expect": {
+        "recognized": false,
+        "valid": null,
+        "error": null
+      }
+    },
+    {
+      "name": "vault_root_manifest_bad_path",
+      "manifest": "zenbundle.json",
+      "tree_overrides": {
+        "zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_path"
+      }
+    },
+    {
+      "name": "bad_schema_wrong_value",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v2",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_schema"
+      }
+    },
+    {
+      "name": "bad_schema_missing",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_schema"
+      }
+    },
+    {
+      "name": "bad_schema_not_object",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": "[]"
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_schema"
+      }
+    },
+    {
+      "name": "bad_schema_invalid_json",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": "{"
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_schema"
+      }
+    },
+    {
+      "name": "bad_schema_duplicate_key",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": "{\"schema\":\"zennotes.bundle/v1\",\"title\":\"a\",\"title\":\"b\",\"items\":[{\"id\":\"a\",\"asset\":\"a.wav\",\"sha256\":\"b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4\"}]}"
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_schema"
+      }
+    },
+    {
+      "name": "bad_schema_nested_duplicate_key",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": "{\"schema\":\"zennotes.bundle/v1\",\"title\":\"a\",\"items\":[{\"id\":\"a\",\"id\":\"b\",\"asset\":\"a.wav\",\"sha256\":\"b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4\"}]}"
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_schema"
+      }
+    },
+    {
+      "name": "bad_schema_utf8_bom",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "raw_b64": "77u/eyJzY2hlbWEiOiJ6ZW5ub3Rlcy5idW5kbGUvdjEiLCJ0aXRsZSI6IkJhc2UgYnVuZGxlIiwiZW50cnkiOiJpbmRleC5odG1sIiwiaXRlbXMiOlt7ImlkIjoiYSIsImFzc2V0IjoiYS53YXYiLCJzaGEyNTYiOiJiMzEyYTcxNmRiOGRlODY2NWZiMzRiMjk1ZjY3ZWVlOTA5NTU5YWY3ZjIxMWE3YTE0NWRmYjdiMzFhZmM3OGY0Iiwia2luZCI6ImF1ZGlvIiwiZHVyYXRpb25fbXMiOjEwMDAsImN1ZXMiOlt7InN0YXJ0X21zIjowLCJsYWJlbCI6InN0YXJ0In1dfSx7ImlkIjoiaW1nIiwiYXNzZXQiOiJpbWcvcC5wbmciLCJzaGEyNTYiOiJmYmE2MGU2ZDE2NDRmM2ZmNGFmZmZjZTgzNDZkNzYxNjI2NzRlNGUzN2I2MjAyYTJiZTJiNmU0ZTNhOWNiM2MzIn1dfQ=="
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_schema"
+      }
+    },
+    {
+      "name": "bad_schema_too_large",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "pad_json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          },
+          "bytes": 262145
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_schema"
+      }
+    },
+    {
+      "name": "bad_schema_precedes_bad_field",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "x",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ],
+            "extra": 1
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_schema"
+      }
+    },
+    {
+      "name": "bad_field_unknown_top_key",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ],
+            "extra": 1
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_unknown_item_key",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ],
+                "extra": 1
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_missing_title",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_empty_title",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_title_121",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": {
+              "$repeat": [
+                "x",
+                121
+              ]
+            },
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_items_missing",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html"
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null
+      }
+    },
+    {
+      "name": "bad_field_items_empty",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": []
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null
+      }
+    },
+    {
+      "name": "bad_field_items_201",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "items": {
+              "$items": 201
+            }
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_id_uppercase",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "A",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_id_leading_dot",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": ".a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_id_65_chars",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_duplicate_id",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "a",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_sha_uppercase",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "B312A716DB8DE8665FB34B295F67EEE909559AF7F211A7A145DFB7B31AFC78F4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_sha_short",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de866",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_kind_unknown",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "midi",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_label_empty",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ],
+                "label": ""
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_duration_negative",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": -1,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_duration_fraction",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": "{\"schema\":\"zennotes.bundle/v1\",\"title\":\"t\",\"items\":[{\"id\":\"a\",\"asset\":\"a.wav\",\"sha256\":\"b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4\",\"duration_ms\":1.0}]}"
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_duration_exponent",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": "{\"schema\":\"zennotes.bundle/v1\",\"title\":\"t\",\"items\":[{\"id\":\"a\",\"asset\":\"a.wav\",\"sha256\":\"b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4\",\"duration_ms\":1e3}]}"
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_cue_over_duration",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 1001,
+                    "label": "x"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_cues_empty",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": []
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_cues_17",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 1,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 2,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 3,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 4,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 5,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 6,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 7,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 8,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 9,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 10,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 11,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 12,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 13,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 14,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 15,
+                    "label": "c"
+                  },
+                  {
+                    "start_ms": 16,
+                    "label": "c"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_cue_label_61",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": {
+                      "$repeat": [
+                        "x",
+                        61
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_cues_on_image",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3",
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "x"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_entry_not_html",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.htm",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_item_review_without_top_review",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ],
+                "review": "required"
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_review_no_required_item",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ],
+                "review": "reference"
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3",
+                "review": "reference"
+              }
+            ],
+            "review": {
+              "purpose": "release",
+              "label": "Release audition",
+              "decisions": [
+                "approve",
+                "revise",
+                "reject"
+              ],
+              "note_required": [
+                "revise",
+                "reject"
+              ]
+            }
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_decisions_without_approve",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ],
+            "review": {
+              "purpose": "release",
+              "label": "Release audition",
+              "decisions": [
+                "revise",
+                "reject"
+              ],
+              "note_required": [
+                "revise",
+                "reject"
+              ]
+            }
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_decisions_duplicate",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ],
+            "review": {
+              "purpose": "release",
+              "label": "Release audition",
+              "decisions": [
+                "approve",
+                "approve"
+              ],
+              "note_required": []
+            }
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_note_required_not_subset",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ],
+            "review": {
+              "purpose": "release",
+              "label": "Release audition",
+              "decisions": [
+                "approve",
+                "revise"
+              ],
+              "note_required": [
+                "reject"
+              ]
+            }
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_purpose_unknown",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ],
+            "review": {
+              "purpose": "draft",
+              "label": "Release audition",
+              "decisions": [
+                "approve",
+                "revise",
+                "reject"
+              ],
+              "note_required": [
+                "revise",
+                "reject"
+              ]
+            }
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_review_unknown_key",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ],
+            "review": {
+              "purpose": "release",
+              "label": "Release audition",
+              "decisions": [
+                "approve",
+                "revise",
+                "reject"
+              ],
+              "note_required": [
+                "revise",
+                "reject"
+              ],
+              "extra": true
+            }
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_field_precedes_bad_path",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "../x.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ],
+            "extra": 1
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_field"
+      }
+    },
+    {
+      "name": "bad_path_dotdot",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "../a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_path"
+      }
+    },
+    {
+      "name": "bad_path_absolute",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "/a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_path"
+      }
+    },
+    {
+      "name": "bad_path_empty_segment",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "img//a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_path"
+      }
+    },
+    {
+      "name": "bad_path_dot_segment",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "./a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_path"
+      }
+    },
+    {
+      "name": "bad_path_hidden_segment",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": ".zenbundle/review.json",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_path"
+      }
+    },
+    {
+      "name": "bad_path_zen_segment",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "__zen/bridge-v1.js",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_path"
+      }
+    },
+    {
+      "name": "bad_path_backslash",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "img\\a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_path"
+      }
+    },
+    {
+      "name": "bad_path_colon",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "c:a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_path"
+      }
+    },
+    {
+      "name": "bad_path_control_char",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a\u0001.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_path"
+      }
+    },
+    {
+      "name": "bad_path_entry_dotdot",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "../index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_path"
+      }
+    },
+    {
+      "name": "bad_path_source_dotdot",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ],
+            "source": "../audio-manifest.json"
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_path"
+      }
+    },
+    {
+      "name": "bad_path_over_1024_bytes",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": {
+                  "$repeat": [
+                    "a",
+                    1025
+                  ]
+                },
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_path"
+      }
+    },
+    {
+      "name": "bad_path_symlink_escape",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/a.wav": {
+          "symlink": "../outside.wav"
+        },
+        "outside.wav": "zen-a\n"
+      },
+      "requires": [
+        "symlink"
+      ],
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "bad_path"
+      }
+    },
+    {
+      "name": "nested_bundle_inner",
+      "manifest": "b/sub/zenbundle.json",
+      "tree_overrides": {
+        "b/sub/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        },
+        "b/sub/a.wav": "zen-a\n",
+        "b/sub/img/p.png": "zen-img\n"
+      },
+      "expect": {
+        "recognized": true,
+        "valid": false,
+        "error": "nested_bundle"
+      }
+    },
+    {
+      "name": "nested_bundle_outer_stays_valid",
+      "manifest": "b/zenbundle.json",
+      "tree_overrides": {
+        "b/sub/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        },
+        "b/sub/a.wav": "zen-a\n",
+        "b/sub/img/p.png": "zen-img\n"
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null
+      }
+    },
+    {
+      "name": "invalid_ancestor_does_not_nest",
+      "manifest": "c/sub/zenbundle.json",
+      "tree_overrides": {
+        "c/zenbundle.json": "{",
+        "c/sub/zenbundle.json": {
+          "json": {
+            "schema": "zennotes.bundle/v1",
+            "title": "Base bundle",
+            "entry": "index.html",
+            "items": [
+              {
+                "id": "a",
+                "asset": "a.wav",
+                "sha256": "b312a716db8de8665fb34b295f67eee909559af7f211a7a145dfb7b31afc78f4",
+                "kind": "audio",
+                "duration_ms": 1000,
+                "cues": [
+                  {
+                    "start_ms": 0,
+                    "label": "start"
+                  }
+                ]
+              },
+              {
+                "id": "img",
+                "asset": "img/p.png",
+                "sha256": "fba60e6d1644f3ff4afffce8346d76162674e4e37b6202a2be2b6e4e3a9cb3c3"
+              }
+            ]
+          }
+        },
+        "c/sub/a.wav": "zen-a\n",
+        "c/sub/img/p.png": "zen-img\n",
+        "c/sub/index.html": "<p></p>"
+      },
+      "expect": {
+        "recognized": true,
+        "valid": true,
+        "error": null
+      }
+    }
+  ]
+}

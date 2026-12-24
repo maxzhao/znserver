@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -218,6 +219,47 @@ func TestGetSettingsCachesUntilTheFileChanges(t *testing.T) {
 	}
 	if fresh.SystemFolderPaths["inbox"] != "elsewhere" || fresh.SystemFolderPaths["trash"] != "deleted" {
 		t.Fatalf("edited vault.json was not picked up: %+v", fresh.SystemFolderPaths)
+	}
+}
+
+func TestGetSettingsDetectsAtomicReplacementWithSameSizeAndMtime(t *testing.T) {
+	v := remapVault(t, map[string]string{"inbox": "bucket"})
+	settingsPath := v.settingsPath()
+	info, err := os.Stat(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := strings.Replace(string(raw), `"bucket"`, `"pocket"`, 1)
+	if replacement == string(raw) {
+		t.Fatal("fixture does not contain the original setting")
+	}
+	temp := filepath.Join(filepath.Dir(settingsPath), "replacement.json")
+	if err := os.WriteFile(temp, []byte(replacement), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(temp, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(temp, settingsPath); err != nil {
+		t.Fatal(err)
+	}
+	newInfo, err := os.Stat(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != newInfo.Size() || !info.ModTime().Equal(newInfo.ModTime()) {
+		t.Fatal("atomic replacement fixture did not preserve size and mtime")
+	}
+	fresh, err := v.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.SystemFolderPaths["inbox"] != "pocket" {
+		t.Fatalf("settings cache retained the replaced file: %v", fresh.SystemFolderPaths)
 	}
 }
 

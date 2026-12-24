@@ -1,8 +1,10 @@
 package httpserver
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log"
 	"mime"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -36,6 +39,12 @@ const (
 )
 
 type Server struct {
+	runtimeCtx      context.Context
+	host            *multiProjectHost
+	projectID       string
+	projectSlug     string
+	projectRoot     string
+	routeBase       string
 	mu              sync.RWMutex
 	Config          config.Config
 	Vault           *vault.Vault
@@ -45,8 +54,14 @@ type Server struct {
 	loginLimiter    *attemptLimiter
 	wsRejectLimiter *attemptLimiter
 	loggedOrigins   sync.Map // origin -> struct{}; dedupes CORS-rejection logs
-	extensions      *extensionSupervisor
-	activityOrderMu sync.Mutex
+	extensions    *extensionSupervisor
+	supervisor    *supervisorTransportPool
+	preferencesMu sync.Mutex
+	uiStateMu     sync.Mutex
+	scheduleMu    sync.Mutex
+	watchBus      watchBus
+	bundles       *bundleIndex
+	brands        *vault.BrandCache
 }
 
 func init() {
@@ -57,6 +72,12 @@ func init() {
 	_ = mime.AddExtensionType(".woff", "font/woff")
 	_ = mime.AddExtensionType(".ttf", "font/ttf")
 	_ = mime.AddExtensionType(".otf", "font/otf")
+	if mime.TypeByExtension(".webmanifest") == "" {
+		_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
+	}
+	if mime.TypeByExtension(".wasm") == "" {
+		_ = mime.AddExtensionType(".wasm", "application/wasm")
+	}
 }
 
 func New(v *vault.Vault, w *watcher.Watcher, static fs.FS, cfg config.Config) *Server {
@@ -68,6 +89,7 @@ func New(v *vault.Vault, w *watcher.Watcher, static fs.FS, cfg config.Config) *S
 	}
 	server := &Server{
 		extensions:      newExtensionSupervisor(),
+		supervisor:      newSupervisorTransportPool(),
 		Vault:           v,
 		Watcher:         w,
 		Static:          static,
@@ -77,6 +99,7 @@ func New(v *vault.Vault, w *watcher.Watcher, static fs.FS, cfg config.Config) *S
 		wsRejectLimiter: newAttemptLimiter(1*time.Minute, 20),
 	}
 	watchLinkIndex(v, w)
+	server.bundles = startBundleIndex(v, w)
 	return server
 }
 
@@ -117,6 +140,7 @@ func (s *Server) switchVaultRoot(nextPath string) (*vault.Vault, error) {
 	prevWatcher := s.Watcher
 	s.Vault = nextVault
 	s.Watcher = nextWatcher
+	s.bundles = startBundleIndex(nextVault, nextWatcher)
 	s.Config.VaultPath = nextVault.Root()
 	cfg = s.Config
 	s.mu.Unlock()
@@ -129,7 +153,12 @@ func (s *Server) switchVaultRoot(nextPath string) (*vault.Vault, error) {
 }
 
 func (s *Server) Router() http.Handler {
+	if s.host != nil && s.projectID == "" {
+		return s.multiProjectRouter()
+	}
 	inner := chi.NewRouter()
+	inner.HandleFunc("/preview/*", s.bundlePreview)
+	inner.HandleFunc("/preview", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) })
 	inner.Route("/api", func(r chi.Router) {
 		r.Get("/healthz", s.healthz)
 		r.Get("/version", s.version)
@@ -141,6 +170,8 @@ func (s *Server) Router() http.Handler {
 
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAuth)
+			r.Get("/workspace", s.workspaceInfo)
+			s.registerBundleRoutes(r)
 			s.registerProtectedRoutes(r)
 		})
 	})
@@ -156,6 +187,7 @@ func (s *Server) Router() http.Handler {
 	inner.With(s.requireAuth).Post("/session/logout", s.sessionLogout)
 	inner.Group(func(r chi.Router) {
 		r.Use(s.requireAuth)
+		r.Get("/workspace", s.workspaceInfo)
 		s.registerProtectedRoutes(r)
 	})
 
@@ -173,6 +205,7 @@ func (s *Server) Router() http.Handler {
 	outer.Use(s.securityHeadersMiddleware)
 	outer.Use(s.corsMiddleware)
 	outer.Use(middleware.Recoverer)
+	outer.Use(s.gzipMiddleware)
 
 	basePath := s.currentConfig().BasePath
 	if basePath != "" {
@@ -184,11 +217,32 @@ func (s *Server) Router() http.Handler {
 }
 
 func (s *Server) registerProtectedRoutes(r chi.Router) {
-	r.Get("/maxa/activity-order", s.activityOrder)
-	r.Put("/maxa/activity-order", s.activityOrder)
+	r.Get("/maxa/schedule/availability", s.maxaGetAvailability)
+	r.Put("/maxa/schedule/availability", s.maxaPutAvailability)
+	r.HandleFunc("/maxa/supervisor", s.supervisorProxy)
+	r.HandleFunc("/maxa/supervisor/*", s.supervisorProxy)
 	r.Get("/ext", s.listExtensions)
 	r.Get("/ext/{name}/web/*", s.extensionStatic)
 	r.HandleFunc("/ext/{name}/svc/*", s.extensionProxy)
+	r.Get("/preferences", s.getPreferences)
+	r.Patch("/preferences", s.patchPreferences)
+	r.Get("/watch", s.watchWS)
+	s.registerVaultRoutes(r)
+}
+
+func (s *Server) registerVaultRoutes(r chi.Router) {
+	r.Get("/maxa/activity-order", s.activityOrder)
+	r.Put("/maxa/activity-order", s.activityOrder)
+	r.Post("/maxa/activity-order", s.activityOrder)
+	r.Get("/maxa/brand/{kind}", s.projectBrandAsset)
+	r.Head("/maxa/brand/{kind}", s.projectBrandAsset)
+	r.Get("/maxa/schedule", s.maxaSchedule)
+	r.Get("/maxa/schedule/tasks", s.maxaScheduleTasks)
+	r.Patch("/maxa/schedule/tasks/{tag}/{id}", s.maxaPatchScheduleTask)
+	r.Patch("/maxa/schedule/meetings/{meeting_id}", s.maxaPatchScheduleMeeting)
+	r.Get("/maxa/pipelines", s.maxaListPipelines)
+	r.Get("/maxa/pipelines/{slug}", s.maxaGetPipeline)
+	r.Patch("/maxa/pipelines/{slug}", s.maxaPatchPipeline)
 	r.Get("/links/outgoing", s.linksOutgoing)
 	r.Get("/links/backlinks", s.linksBacklinks)
 	r.Get("/links/unresolved", s.linksUnresolved)
@@ -198,18 +252,25 @@ func (s *Server) registerProtectedRoutes(r chi.Router) {
 	r.Get("/translate/status", s.translationCacheStatus)
 	r.Post("/translate", s.translate)
 	r.Post("/canvas/create", s.createCanvas)
-	r.Get("/peers", s.peers)
-	r.Post("/session/rotate-token", s.sessionRotateToken)
+	if !s.Config.MultiProject {
+		r.Get("/peers", s.peers)
+		r.Post("/session/rotate-token", s.sessionRotateToken)
+	}
 
 	r.Get("/vault", s.vaultInfo)
 	r.Get("/vault/settings", s.vaultSettings)
 	r.Post("/vault/settings", s.setVaultSettings)
+	r.Get("/vault/ui-state", s.getUIState)
+	r.Put("/vault/ui-state", s.putUIState)
 	r.Post("/vault/select", s.selectVault)
-	r.Get("/fs/browse", s.browseDirectories)
+	if !s.Config.MultiProject {
+		r.Get("/fs/browse", s.browseDirectories)
+	}
 
 	r.Get("/notes", s.listNotes)
 	r.Get("/folders", s.listFolders)
 	r.Get("/assets", s.listAssets)
+	r.Get("/assets/query", s.queryAssets)
 	r.Get("/assets/exists", s.assetsExists)
 	r.Get("/assets/raw", s.rawAsset)
 	r.Post("/assets/upload", s.uploadAsset)
@@ -228,6 +289,7 @@ func (s *Server) registerProtectedRoutes(r chi.Router) {
 	r.Post("/notes/write", s.writeNote)
 	r.Post("/notes/create", s.createNote)
 	r.Post("/excalidraw/create", s.createExcalidraw)
+	r.Post("/mermaid/create", s.createMermaid)
 	r.Post("/notes/rename", s.renameNote)
 	r.Post("/notes/delete", s.deleteNote)
 	r.Post("/notes/trash", s.trashNote)
@@ -264,8 +326,6 @@ func (s *Server) registerProtectedRoutes(r chi.Router) {
 	r.Post("/workflows/undo", s.undoWorkflowRun)
 	r.Get("/workflows/runs", s.listWorkflowRuns)
 	r.Post("/workflows/runs/delete", s.deleteWorkflowRuns)
-
-	r.Get("/watch", s.watchWS)
 }
 
 func platformName() string {
@@ -325,7 +385,7 @@ func writeError(w http.ResponseWriter, err error) {
 		writeJSON(w, 500, map[string]any{"code": "REWRITE_FAILED", "unrewrittenFiles": rewrite.Files, "changedFiles": rewrite.Changed})
 		return
 	}
-	if errors.Is(err, vault.ErrInvalidPrefix) || errors.Is(err, vault.ErrInvalidCommentMutation) {
+	if errors.Is(err, vault.ErrInvalidPrefix) || errors.Is(err, vault.ErrInvalidCommentMutation) || errors.Is(err, vault.ErrInvalidAssetQuery) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
@@ -441,10 +501,11 @@ func (s *Server) capabilities(w http.ResponseWriter, _ *http.Request) {
 		"version":                   znserver.Version(),
 		"platform":                  platformName(),
 		"authRequired":              strings.TrimSpace(cfg.AuthToken) != "",
+		"bundles":                   map[string]bool{"preview": true, "review": strings.TrimSpace(cfg.AuthToken) != ""},
 		"supportsSessionLogin":      true,
 		"browseRootsEnforced":       !cfg.AllowUnscopedBrowse,
-		"supportsVaultSelection":    true,
-		"supportsDirectoryBrowsing": true,
+		"supportsVaultSelection":    !cfg.MultiProject,
+		"supportsDirectoryBrowsing": !cfg.MultiProject,
 		// Honest, not aspirational: the watcher can be a no-op fallback
 		// (inotify-restricted hosts, ZENNOTES_DISABLE_WATCHER, #179), and a
 		// client that believes a dead feed never refreshes on its own.
@@ -470,6 +531,7 @@ func (s *Server) capabilities(w http.ResponseWriter, _ *http.Request) {
 		// Absent from every server before 2.20.2, which is exactly what makes
 		// it usable as a signal.
 		"reportsMissingAsNotFound": true,
+		"supportsSupervisor":       s.supportsSupervisor(),
 	})
 }
 
@@ -501,10 +563,19 @@ func (s *Server) setVaultSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	s.mu.RLock()
+	if s.bundles != nil {
+		s.bundles.enqueue("visibility", "settings")
+	}
+	s.mu.RUnlock()
 	writeJSON(w, http.StatusOK, settings)
 }
 
 func (s *Server) selectVault(w http.ResponseWriter, r *http.Request) {
+	if s.Config.MultiProject {
+		http.Error(w, "Vault selection is disabled in multi-project mode", http.StatusConflict)
+		return
+	}
 	if osPath := strings.TrimSpace(os.Getenv("ZENNOTES_VAULT_PATH")); osPath != "" {
 		http.Error(w, "vault path is managed by ZENNOTES_VAULT_PATH", http.StatusConflict)
 		return
@@ -686,6 +757,32 @@ func (s *Server) listAssets(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, assets)
 }
 
+func (s *Server) queryAssets(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	limit := 0
+	if rawLimit := strings.TrimSpace(query.Get("limit")); rawLimit != "" {
+		n, err := strconv.Atoi(rawLimit)
+		if err != nil || n <= 0 {
+			http.Error(w, "limit must be a positive integer", http.StatusBadRequest)
+			return
+		}
+		limit = n
+	}
+	result, err := s.currentVault().QueryAssets(vault.AssetQueryOptions{
+		Cursor: query.Get("cursor"),
+		Limit:  limit,
+		Kinds:  query["kind"],
+		Query:  query.Get("q"),
+		Sort:   query.Get("sort"),
+		Order:  query.Get("order"),
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (s *Server) assetsExists(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"exists": s.currentVault().HasAssetsDir()})
 }
@@ -779,6 +876,24 @@ func (s *Server) createExcalidraw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	meta, err := s.currentVault().CreateExcalidraw(req.Folder, req.Title, req.Subpath)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, meta)
+}
+
+func (s *Server) createMermaid(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Folder  vault.NoteFolder `json:"folder"`
+		Title   string           `json:"title"`
+		Subpath string           `json:"subpath"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	meta, err := s.currentVault().CreateMermaid(req.Folder, req.Title, req.Subpath)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -1073,17 +1188,73 @@ func (s *Server) demoRemove(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) rawAsset(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
+	if vault.IsBundlePrivatePath(rel) {
+		http.NotFound(w, r)
+		return
+	}
 	abs, err := s.currentVault().AssetAbsPath(rel)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	ext := strings.ToLower(filepath.Ext(abs))
-	if t := mime.TypeByExtension(ext); t != "" {
-		w.Header().Set("Content-Type", t)
+	f, err := os.Open(abs)
+	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		writeError(w, err)
+		return
 	}
-	w.Header().Set("Cache-Control", "private, max-age=3600")
-	http.ServeFile(w, r, abs)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+
+	// Inspect and serve the same open file. A range request still checks the
+	// document's prefix, and ReadAt leaves ServeContent's offset untouched.
+	var prefix [512]byte
+	n, err := f.ReadAt(prefix[:], 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, err)
+		return
+	}
+	sniffed := http.DetectContentType(prefix[:n])
+	ext := strings.ToLower(filepath.Ext(abs))
+	contentType := mime.TypeByExtension(ext)
+	if contentType == "" {
+		contentType = sniffed
+	}
+	h := w.Header()
+	h.Set("Content-Type", contentType)
+	h.Set("Cache-Control", "private, max-age=3600")
+	h.Set("X-Content-Type-Options", "nosniff")
+	switch ext {
+	case ".html", ".htm", ".xhtml", ".svg", ".svgz":
+		setRawDocumentDownloadHeaders(h)
+	default:
+		if activeRawDocumentMIME(contentType) || activeRawDocumentMIME(sniffed) {
+			setRawDocumentDownloadHeaders(h)
+		}
+	}
+	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+}
+
+func activeRawDocumentMIME(contentType string) bool {
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	// XML can also be rendered as a document (for example, SVG or XHTML).
+	return mediaType == "text/html" || mediaType == "text/xml" || mediaType == "application/xml" || strings.HasSuffix(mediaType, "+xml")
+}
+
+func setRawDocumentDownloadHeaders(h http.Header) {
+	h.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	h.Set("Content-Disposition", "attachment")
 }
 
 func (s *Server) uploadAsset(w http.ResponseWriter, r *http.Request) {
@@ -1257,8 +1428,15 @@ func (s *Server) watchWS(w http.ResponseWriter, r *http.Request) {
 	// that keeps pings honest and cancels the context when the peer goes away.
 	ctx := ws.CloseRead(r.Context())
 
-	events, unsubscribe := s.currentWatcher().Subscribe()
+	var events <-chan vault.ChangeEvent
+	unsubscribe := func() {}
+	if w := s.currentWatcher(); w != nil {
+		events, unsubscribe = w.Subscribe()
+	}
 	defer unsubscribe()
+
+	customEvents, unsubscribeCustom := s.watchBus.subscribe()
+	defer unsubscribeCustom()
 
 	pingTicker := time.NewTicker(watchPingInterval)
 	defer pingTicker.Stop()
@@ -1275,6 +1453,13 @@ func (s *Server) watchWS(w http.ResponseWriter, r *http.Request) {
 			if err := ws.Write(ctx, websocket.MessageText, payload); err != nil {
 				return
 			}
+		case payload, ok := <-customEvents:
+			if !ok {
+				return
+			}
+			if err := ws.Write(ctx, websocket.MessageText, payload); err != nil {
+				return
+			}
 		case <-pingTicker.C:
 			if err := ws.Ping(ctx); err != nil {
 				return
@@ -1286,22 +1471,41 @@ func (s *Server) watchWS(w http.ResponseWriter, r *http.Request) {
 // --- Static / PWA fallback ---
 
 func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
+	if s.Config.MultiProject && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.NotFound(w, r)
+		return
+	}
 	// chi's Mount routes by a stripped path but leaves r.URL.Path intact,
 	// so under a base-path deploy this still carries the prefix (e.g.
 	// "/zennotes/assets/app.css"). Trim it before resolving against the
 	// embedded bundle, otherwise every asset misses and falls back to
 	// index.html with a text/html MIME type (issue #58).
 	urlPath := r.URL.Path
-	if basePath := s.currentConfig().BasePath; basePath != "" {
+	if basePath := s.workspaceBase(); basePath != "" {
 		urlPath = strings.TrimPrefix(urlPath, basePath)
 	}
 	urlPath = strings.TrimPrefix(urlPath, "/")
+	if s.Config.MultiProject && urlPath == "sw.js" {
+		w.Header().Set("Content-Type", "text/javascript")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(`self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()));self.addEventListener('activate',e=>e.waitUntil(self.registration.unregister()));`))
+		return
+	}
+	if s.Config.MultiProject && strings.HasPrefix(urlPath, "api/") {
+		http.NotFound(w, r)
+		return
+	}
 	if urlPath == "" {
 		urlPath = "index.html"
 	}
 	f, err := s.Static.Open(urlPath)
 	if err != nil {
-		// SPA fallback: serve index.html for unknown paths.
+		// Only legacy uses a general SPA fallback. Multi-project workspaces
+		// use hash deep links; missing API/project paths must remain missing.
+		if s.Config.MultiProject {
+			http.NotFound(w, r)
+			return
+		}
 		s.serveIndexHTML(w)
 		return
 	}
@@ -1313,6 +1517,9 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 	ext := strings.ToLower(filepath.Ext(urlPath))
 	if t := mime.TypeByExtension(ext); t != "" {
 		w.Header().Set("Content-Type", t)
+	}
+	if strings.HasPrefix(urlPath, "assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
 	_, _ = copyReadSeeker(w, f)
 }
@@ -1334,13 +1541,19 @@ func (s *Server) serveIndexHTML(w http.ResponseWriter) {
 		return
 	}
 
-	basePath := s.currentConfig().BasePath
+	basePath := s.workspaceBase()
+	if s.Config.MultiProject {
+		body = injectWorkspaceHints(body, s.currentConfig().BasePath, basePath, s.projectID)
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	if basePath != "" {
 		body = injectBasePathHint(body, basePath)
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
+	if !s.Config.MultiProject {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	_, _ = w.Write(body)
 }
 

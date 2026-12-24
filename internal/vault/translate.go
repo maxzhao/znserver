@@ -209,7 +209,9 @@ func (v *Vault) translate(ctx context.Context, rel string, cfg TranslateConfig, 
 		job := flight
 		// All callers join one bounded job; an HTTP cancellation only stops waiting.
 		jobCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), translationTimeout)
+		v.pending.Add(1)
 		go func() {
+			defer v.pending.Done()
 			defer cancel()
 			result, err := v.translateOne(jobCtx, source, body, cacheRel, cfg)
 			translationFlights.Lock()

@@ -2,6 +2,7 @@ package vault
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"log"
 	"math"
 	"os"
+	posixpath "path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -27,7 +29,7 @@ const (
 	internalVaultDir      = ".zennotes"
 	vaultSettingsFile     = "vault.json"
 	noteMetaCacheFile     = "note-meta-cache-v1.json"
-	noteMetaCacheVersion  = 3
+	noteMetaCacheVersion  = 4
 	noteCommentsDir       = "comments"
 	noteCommentsSuffix    = ".comments.json"
 	noteMetaReadLimit     = 64
@@ -58,6 +60,26 @@ func isExcalidrawName(name string) bool {
 // duplicate use it so a drawing never silently becomes a Markdown note.
 func isCanvasName(name string) bool { return strings.EqualFold(filepath.Ext(name), ".canvas") }
 
+const (
+	mermaidExt     = ".mmd"
+	mermaidLongExt = ".mermaid"
+)
+
+// isMermaidName reports whether a filename is a standalone Mermaid diagram.
+func isMermaidName(name string) bool {
+	ext := filepath.Ext(name)
+	return strings.EqualFold(ext, mermaidExt) || strings.EqualFold(ext, mermaidLongExt)
+}
+
+// isFirstClassNoteName reports whether a filename uses one of ZenNotes'
+// first-class editable note/diagram formats (not an attachment asset).
+func isFirstClassNoteName(name string) bool {
+	return strings.EqualFold(filepath.Ext(name), ".md") ||
+		isExcalidrawName(name) ||
+		isCanvasName(name) ||
+		isMermaidName(name)
+}
+
 func noteExt(name string) string {
 	if isCanvasName(name) {
 		return ".canvas"
@@ -65,8 +87,16 @@ func noteExt(name string) string {
 	if isExcalidrawName(name) {
 		return excalidrawExt
 	}
+	if strings.EqualFold(filepath.Ext(name), mermaidLongExt) {
+		return mermaidLongExt
+	}
+	if strings.EqualFold(filepath.Ext(name), mermaidExt) {
+		return mermaidExt
+	}
 	return ".md"
 }
+
+const emptyMermaidDiagram = "flowchart TD\n    A[Start] --> B[End]\n"
 
 // emptyExcalidrawJSON mirrors emptyExcalidrawDocument() in
 // packages/shared-domain/src/excalidraw.ts (JSON.stringify, 2-space indent).
@@ -195,17 +225,19 @@ type Vault struct {
 	links         linkCache
 	searchCacheMu sync.Mutex
 	searchCache   *textSearchCache
-	metaCacheMu   sync.Mutex
-	metaCache     map[string]noteMetaCacheEntry
-	metaCacheLoad bool
-	metaCacheGen  uint64
+	metaCacheMu           sync.Mutex
+	metaCache             map[string]noteMetaCacheEntry
+	metaCacheLoad         bool
+	metaCacheGen          uint64
+	metaCachePersistedSig uint64
+	metaCacheHasPersisted bool
 	// settingsMu guards settingsCache only. GetSettings never takes v.mu (and
 	// is called with v.mu already held), so the lock order is always v.mu
 	// first, settingsMu second, and never the reverse.
 	settingsMu    sync.Mutex
 	settingsCache *cachedVaultSettings
-	// pending counts delayed background writers, currently the note-meta
-	// cache snapshot, so Close can drain them before a caller removes the
+	// pending counts accepted background writers (metadata and translation),
+	// so Close can drain them before a caller removes the
 	// vault directory. Windows refuses to delete a directory a writer is
 	// still creating files in.
 	pending sync.WaitGroup
@@ -217,12 +249,12 @@ func (v *Vault) Close() {
 	v.pending.Wait()
 }
 
-// cachedVaultSettings is a parsed vault.json plus the identity of the bytes it
-// was parsed from.
+// cachedVaultSettings is a parsed vault.json plus its compiled exclusion matcher
+// and the identity of the bytes they were derived from.
 type cachedVaultSettings struct {
 	settings VaultSettings
-	modTime  time.Time
-	size     int64
+	matcher  *ExclusionMatcher
+	info     fs.FileInfo
 }
 
 // Options tunes vault filesystem permissions and limits. Zero values
@@ -284,6 +316,8 @@ func (v *Vault) invalidateNoteMetaCache() {
 	v.metaCacheMu.Lock()
 	v.metaCache = map[string]noteMetaCacheEntry{}
 	v.metaCacheLoad = false
+	v.metaCachePersistedSig = 0
+	v.metaCacheHasPersisted = false
 	v.metaCacheGen++
 	v.metaCacheMu.Unlock()
 }
@@ -324,6 +358,29 @@ func New(root string, opts Options) (*Vault, error) {
 		return nil, err
 	}
 	return v, nil
+}
+
+// OpenExisting attaches an initialized project Vault without creating a missing
+// root or seeding a new layout during registration/observation.
+func OpenExisting(root string, opts Options) (*Vault, error) {
+	st, err := os.Lstat(root)
+	if err != nil {
+		return nil, err
+	}
+	physical, err := filepath.EvalSymlinks(root)
+	if err != nil || physical != root || !st.IsDir() {
+		return nil, errors.New("Vault must be an existing physical directory")
+	}
+	if opts.FileMode == 0 {
+		opts.FileMode = 0o600
+	}
+	if opts.DirMode == 0 {
+		opts.DirMode = 0o700
+	}
+	if opts.MaxAssetBytes <= 0 {
+		opts.MaxAssetBytes = 50 << 20
+	}
+	return &Vault{root: root, fileMode: opts.FileMode, dirMode: opts.DirMode, maxAssetBytes: opts.MaxAssetBytes, metaCache: map[string]noteMetaCacheEntry{}}, nil
 }
 
 func (v *Vault) Root() string {
@@ -435,6 +492,8 @@ func cloneSettings(settings VaultSettings) VaultSettings {
 		Tasks:             tasks,
 		TypstPreambles:    typstPreambles,
 		Harper:            harper,
+		View:              cloneViewSettings(settings.View),
+		Atlas:             cloneAtlasSettings(settings.Atlas),
 	}
 }
 
@@ -641,7 +700,220 @@ func normalizeVaultSettings(value VaultSettings, fallbackPrimary PrimaryNotesLoc
 		Tasks:             normalizeTasksSettings(value.Tasks),
 		TypstPreambles:    normalizeTypstPreambleSettings(value.TypstPreambles),
 		Harper:            normalizeHarperSettings(value.Harper),
+		View:              normalizeVaultViewSettings(value.View),
+		Atlas:             normalizeAtlasSettings(value.Atlas),
 	}
+}
+
+var validAtlasFilterPresets = map[string]struct{}{
+	"nav-meta":    {},
+	"tasks":       {},
+	"drafts":      {},
+	"daily-notes": {},
+}
+
+func cloneBoolPtr(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	v := *value
+	return &v
+}
+
+func cloneJSONValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k, v := range typed {
+			out[k] = cloneJSONValue(v)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, v := range typed {
+			out[i] = cloneJSONValue(v)
+		}
+		return out
+	default:
+		return typed
+	}
+}
+
+func cloneStringSliceMap(raw map[string][]string) map[string][]string {
+	if raw == nil {
+		return nil
+	}
+	out := make(map[string][]string, len(raw))
+	for k, list := range raw {
+		if k == "" {
+			continue
+		}
+		copied := make([]string, len(list))
+		copy(copied, list)
+		out[k] = copied
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func cloneViewSettings(value *VaultViewSettings) *VaultViewSettings {
+	if value == nil {
+		return nil
+	}
+	var titles map[string]string
+	if value.KanbanColumnTitles != nil {
+		titles = make(map[string]string, len(value.KanbanColumnTitles))
+		for k, v := range value.KanbanColumnTitles {
+			if k != "" {
+				titles[k] = v
+			}
+		}
+		if len(titles) == 0 {
+			titles = nil
+		}
+	}
+	var statuses []string
+	if value.KanbanStatuses != nil {
+		statuses = make([]string, len(value.KanbanStatuses))
+		copy(statuses, value.KanbanStatuses)
+	}
+	var labels map[string]any
+	if value.SystemFolderLabels != nil {
+		labels = make(map[string]any, len(value.SystemFolderLabels))
+		for k, v := range value.SystemFolderLabels {
+			if k != "" {
+				labels[k] = cloneJSONValue(v)
+			}
+		}
+		if len(labels) == 0 {
+			labels = nil
+		}
+	}
+	return &VaultViewSettings{
+		NoteSortOrder:        value.NoteSortOrder,
+		AssetSortOrder:       value.AssetSortOrder,
+		GroupByKind:          cloneBoolPtr(value.GroupByKind),
+		TasksViewMode:        value.TasksViewMode,
+		KanbanGroupBy:        value.KanbanGroupBy,
+		KanbanFolderRoot:     value.KanbanFolderRoot,
+		KanbanColumnTitles:   titles,
+		KanbanColumnOrder:    cloneStringSliceMap(value.KanbanColumnOrder),
+		KanbanCardOrder:      cloneStringSliceMap(value.KanbanCardOrder),
+		KanbanStatuses:       statuses,
+		AutoReveal:           cloneBoolPtr(value.AutoReveal),
+		SystemFolderLabels:   labels,
+		UnifiedSidebar:       cloneBoolPtr(value.UnifiedSidebar),
+		SidebarNoteLabelMode: value.SidebarNoteLabelMode,
+	}
+}
+
+func normalizeVaultViewSettings(value *VaultViewSettings) *VaultViewSettings {
+	if value == nil {
+		return nil
+	}
+	cloned := cloneViewSettings(value)
+	cloned.NoteSortOrder = strings.TrimSpace(cloned.NoteSortOrder)
+	cloned.AssetSortOrder = strings.TrimSpace(cloned.AssetSortOrder)
+	cloned.TasksViewMode = strings.TrimSpace(cloned.TasksViewMode)
+	cloned.KanbanGroupBy = strings.TrimSpace(cloned.KanbanGroupBy)
+	cloned.KanbanFolderRoot = strings.TrimSpace(cloned.KanbanFolderRoot)
+	mode := strings.ToLower(strings.TrimSpace(cloned.SidebarNoteLabelMode))
+	if mode == "title" || mode == "filename" {
+		cloned.SidebarNoteLabelMode = mode
+	} else {
+		cloned.SidebarNoteLabelMode = ""
+	}
+	if cloned.KanbanStatuses != nil {
+		statuses := make([]string, 0, len(cloned.KanbanStatuses))
+		seen := map[string]struct{}{}
+		for _, entry := range cloned.KanbanStatuses {
+			s := strings.TrimSpace(entry)
+			if s == "" {
+				continue
+			}
+			if _, dup := seen[s]; dup {
+				continue
+			}
+			seen[s] = struct{}{}
+			statuses = append(statuses, s)
+		}
+		cloned.KanbanStatuses = statuses
+	}
+	if cloned.NoteSortOrder == "" &&
+		cloned.AssetSortOrder == "" &&
+		cloned.GroupByKind == nil &&
+		cloned.TasksViewMode == "" &&
+		cloned.KanbanGroupBy == "" &&
+		cloned.KanbanFolderRoot == "" &&
+		len(cloned.KanbanColumnTitles) == 0 &&
+		len(cloned.KanbanColumnOrder) == 0 &&
+		len(cloned.KanbanCardOrder) == 0 &&
+		cloned.KanbanStatuses == nil &&
+		cloned.AutoReveal == nil &&
+		len(cloned.SystemFolderLabels) == 0 &&
+		cloned.UnifiedSidebar == nil &&
+		cloned.SidebarNoteLabelMode == "" {
+		return nil
+	}
+	return cloned
+}
+
+func cloneAtlasSettings(value *AtlasVaultSettings) *AtlasVaultSettings {
+	if value == nil {
+		return nil
+	}
+	var presets []string
+	if value.ExcludedPresets != nil {
+		presets = make([]string, len(value.ExcludedPresets))
+		copy(presets, value.ExcludedPresets)
+	}
+	var globs []string
+	if len(value.ExcludeGlobs) > 0 {
+		globs = make([]string, len(value.ExcludeGlobs))
+		copy(globs, value.ExcludeGlobs)
+	}
+	return &AtlasVaultSettings{
+		ExcludedPresets:   presets,
+		ExcludeGlobs:      globs,
+		HideIsolatedNodes: cloneBoolPtr(value.HideIsolatedNodes),
+	}
+}
+
+func normalizeAtlasSettings(value *AtlasVaultSettings) *AtlasVaultSettings {
+	if value == nil {
+		return nil
+	}
+	out := &AtlasVaultSettings{
+		HideIsolatedNodes: cloneBoolPtr(value.HideIsolatedNodes),
+	}
+	if value.ExcludedPresets != nil {
+		// Keep a non-nil empty slice distinct from nil so an explicit "exclude
+		// none" override survives JSON round-tripping and does not fall back to
+		// project defaults.
+		presets := []string{}
+		seen := map[string]struct{}{}
+		for _, entry := range value.ExcludedPresets {
+			preset := strings.ToLower(strings.TrimSpace(entry))
+			if _, ok := validAtlasFilterPresets[preset]; !ok {
+				continue
+			}
+			if _, dup := seen[preset]; dup {
+				continue
+			}
+			seen[preset] = struct{}{}
+			presets = append(presets, preset)
+		}
+		out.ExcludedPresets = presets
+	}
+	if globs := uniqueTrimmedStrings(value.ExcludeGlobs, func(string) bool { return true }); len(globs) > 0 {
+		out.ExcludeGlobs = globs
+	}
+	if out.ExcludedPresets == nil && len(out.ExcludeGlobs) == 0 && out.HideIsolatedNodes == nil {
+		return nil
+	}
+	return out
 }
 
 // normalizeHarperSettings mirrors shared-domain's normalizeHarperVaultState:
@@ -875,7 +1147,7 @@ func (v *Vault) inferPrimaryNotesLocation() PrimaryNotesLocation {
 		if _, reserved := reservedRootNames[name]; reserved {
 			continue
 		}
-		if entry.IsDir() || strings.EqualFold(filepath.Ext(name), ".md") || isExcalidrawName(name) || isCanvasName(name) {
+		if entry.IsDir() || isFirstClassNoteName(name) {
 			return PrimaryNotesRoot
 		}
 	}
@@ -902,61 +1174,74 @@ func (v *Vault) vaultLooksEmpty() bool {
 // so a single client refresh asked for them about five times and each ask meant
 // a ReadDir of the root plus a read and a JSON parse of vault.json.
 //
-// The cache is keyed on the file's mtime and size, and one open handle serves
-// both the stat and the read so the key always describes the bytes that were
+// The cache is keyed on the file's identity, mtime and size, and one open
+// handle serves both the stat and the read so the key describes the bytes
 // parsed. A stat of the path followed by a read of the path would leave a
 // window where the file is swapped in between (js/file-system-race). This
 // mirrors getVaultSettings in apps/desktop/src/main/vault.ts.
 func (v *Vault) GetSettings() (VaultSettings, error) {
+	settings, _, err := v.getSettingsWithMatcher()
+	return settings, err
+}
+
+// getSettingsWithMatcher returns a defensive copy of VaultSettings alongside
+// the immutable compiled ExclusionMatcher cached for the current vault.json.
+func (v *Vault) getSettingsWithMatcher() (VaultSettings, *ExclusionMatcher, error) {
 	file, err := os.Open(v.settingsPath())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			v.invalidateSettingsCache()
-			return normalizeVaultSettings(VaultSettings{}, v.inferPrimaryNotesLocation()), nil
+			settings := normalizeVaultSettings(VaultSettings{}, v.inferPrimaryNotesLocation())
+			return settings, CompileExclusions(settings.ExcludedPaths), nil
 		}
-		return VaultSettings{}, err
+		return VaultSettings{}, nil, err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return VaultSettings{}, err
+		return VaultSettings{}, nil, err
 	}
-	if cached, ok := v.cachedSettings(info); ok {
-		return cached, nil
+	if cached, matcher, ok := v.cachedSettingsWithMatcher(info); ok {
+		return cached, matcher, nil
 	}
 	raw, err := io.ReadAll(file)
 	if err != nil {
-		return VaultSettings{}, err
+		return VaultSettings{}, nil, err
 	}
 	var settings VaultSettings
 	if err := json.Unmarshal(raw, &settings); err != nil {
-		return VaultSettings{}, err
+		return VaultSettings{}, nil, err
 	}
 	normalized := normalizeVaultSettings(settings, v.inferPrimaryNotesLocation())
-	v.storeSettingsCache(normalized, info)
-	return cloneSettings(normalized), nil
+	matcher := CompileExclusions(normalized.ExcludedPaths)
+	v.storeSettingsCache(normalized, matcher, info)
+	return cloneSettings(normalized), matcher, nil
 }
 
-// cachedSettings returns the cached settings when they were parsed from a
-// vault.json with this exact mtime and size. The copy is defensive: callers
-// mutate what GetSettings hands them.
-func (v *Vault) cachedSettings(info os.FileInfo) (VaultSettings, bool) {
+// cachedSettingsWithMatcher returns the cached settings and compiled matcher
+// when parsed from a vault.json with the same identity, mtime and size.
+func (v *Vault) cachedSettingsWithMatcher(info os.FileInfo) (VaultSettings, *ExclusionMatcher, bool) {
 	v.settingsMu.Lock()
 	defer v.settingsMu.Unlock()
 	cached := v.settingsCache
-	if cached == nil || cached.size != info.Size() || !cached.modTime.Equal(info.ModTime()) {
-		return VaultSettings{}, false
+	if cached == nil || !os.SameFile(cached.info, info) || cached.info.Size() != info.Size() || !cached.info.ModTime().Equal(info.ModTime()) {
+		return VaultSettings{}, nil, false
 	}
-	return cloneSettings(cached.settings), true
+	matcher := cached.matcher
+	if matcher == nil {
+		matcher = CompileExclusions(cached.settings.ExcludedPaths)
+		cached.matcher = matcher
+	}
+	return cloneSettings(cached.settings), matcher, true
 }
 
-func (v *Vault) storeSettingsCache(settings VaultSettings, info os.FileInfo) {
+func (v *Vault) storeSettingsCache(settings VaultSettings, matcher *ExclusionMatcher, info os.FileInfo) {
 	v.settingsMu.Lock()
 	defer v.settingsMu.Unlock()
 	v.settingsCache = &cachedVaultSettings{
 		settings: cloneSettings(settings),
-		modTime:  info.ModTime(),
-		size:     info.Size(),
+		matcher:  matcher,
+		info:     info,
 	}
 }
 
@@ -976,18 +1261,15 @@ func (v *Vault) SetSettings(next VaultSettings) (VaultSettings, error) {
 	// a note's tags depend on the preamble folder (#562), so cached metas
 	// describe the previous setting the moment it moves.
 	previousPreambleFolder := v.typstPreambleFolder()
-	if err := os.MkdirAll(filepath.Dir(v.settingsPath()), v.dirMode); err != nil {
-		return VaultSettings{}, err
-	}
 	data, err := json.MarshalIndent(normalized, "", "  ")
 	if err != nil {
 		return VaultSettings{}, err
 	}
-	if err := os.WriteFile(v.settingsPath(), data, v.fileMode); err != nil {
+	// Notify readers with a rename to complete JSON rather than a Create or
+	// Write event that can arrive while vault.json is still being written.
+	if err := writeFileAtomic(v.settingsPath(), data, v.fileMode, v.dirMode); err != nil {
 		return VaultSettings{}, err
 	}
-	// The next read re-parses rather than trusting a same-tick mtime.
-	v.invalidateSettingsCache()
 	if normalized.PrimaryNotesLocation == PrimaryNotesInbox {
 		inbox := filepath.Join(v.root, resolveFolderPath(FolderInbox, normalized.SystemFolderPaths))
 		if err := os.MkdirAll(inbox, v.dirMode); err != nil {
@@ -1015,16 +1297,22 @@ func (v *Vault) primaryNotesRoot() (string, error) {
 	return filepath.Join(v.root, resolveFolderPath(FolderInbox, settings.SystemFolderPaths)), nil
 }
 
-func (v *Vault) folderRoot(folder NoteFolder) (string, error) {
+func (v *Vault) folderRootForSettings(folder NoteFolder, settings VaultSettings) string {
 	if folder == FolderInbox {
-		return v.primaryNotesRoot()
+		if settings.PrimaryNotesLocation == PrimaryNotesRoot {
+			return v.root
+		}
+		return filepath.Join(v.root, resolveFolderPath(FolderInbox, settings.SystemFolderPaths))
 	}
+	return filepath.Join(v.root, resolveFolderPath(folder, settings.SystemFolderPaths))
+}
+
+func (v *Vault) folderRoot(folder NoteFolder) (string, error) {
 	settings, err := v.GetSettings()
 	if err != nil {
 		return "", err
 	}
-	p := resolveFolderPath(folder, settings.SystemFolderPaths)
-	return filepath.Join(v.root, p), nil
+	return v.folderRootForSettings(folder, settings), nil
 }
 
 // EnsureLayout creates the four top-level folders and seeds a welcome
@@ -1072,6 +1360,34 @@ func validCachedNoteMeta(meta NoteMeta, path string) bool {
 	return true
 }
 
+type noteMetaSigEntry struct {
+	path         string
+	folder       NoteFolder
+	mtimeMs      float64
+	size         int64
+	siblingOrder int
+}
+
+func noteMetaSnapshotSignature(entries []noteMetaSigEntry) uint64 {
+	h := fnv.New64a()
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], uint64(len(entries)))
+	_, _ = h.Write(buf[:])
+	for _, e := range entries {
+		_, _ = h.Write([]byte(e.path))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(e.folder))
+		_, _ = h.Write([]byte{0})
+		binary.LittleEndian.PutUint64(buf[:], math.Float64bits(e.mtimeMs))
+		_, _ = h.Write(buf[:])
+		binary.LittleEndian.PutUint64(buf[:], uint64(e.size))
+		_, _ = h.Write(buf[:])
+		binary.LittleEndian.PutUint64(buf[:], uint64(e.siblingOrder))
+		_, _ = h.Write(buf[:])
+	}
+	return h.Sum64()
+}
+
 func (v *Vault) hydratePersistedNoteMetaCache() {
 	v.metaCacheMu.Lock()
 	if v.metaCacheLoad {
@@ -1091,12 +1407,16 @@ func (v *Vault) hydratePersistedNoteMetaCache() {
 	}
 
 	entries := map[string]noteMetaCacheEntry{}
+	sigEntries := make([]noteMetaSigEntry, 0, len(persisted.Entries))
+	allValid := true
 	for _, entry := range persisted.Entries {
 		if entry.Path == "" || !validCachedNoteMeta(entry.Meta, entry.Path) {
+			allValid = false
 			continue
 		}
 		abs, err := SafeJoin(v.root, entry.Path)
 		if err != nil {
+			allValid = false
 			continue
 		}
 		entries[abs] = noteMetaCacheEntry{
@@ -1104,32 +1424,37 @@ func (v *Vault) hydratePersistedNoteMetaCache() {
 			size:    entry.Size,
 			meta:    entry.Meta,
 		}
-	}
-	if len(entries) == 0 {
-		return
+		sigEntries = append(sigEntries, noteMetaSigEntry{
+			path:         entry.Path,
+			folder:       entry.Meta.Folder,
+			mtimeMs:      entry.MtimeMs,
+			size:         entry.Size,
+			siblingOrder: entry.Meta.SiblingOrder,
+		})
 	}
 
 	v.metaCacheMu.Lock()
 	for key, entry := range entries {
 		v.metaCache[key] = entry
 	}
+	if allValid {
+		v.metaCachePersistedSig = noteMetaSnapshotSignature(sigEntries)
+		v.metaCacheHasPersisted = true
+	}
 	v.metaCacheMu.Unlock()
 }
 
-func (v *Vault) persistNoteMetaCacheSnapshot(metas []NoteMeta) {
+func (v *Vault) persistNoteMetaCacheSnapshot(metas []NoteMeta, sig uint64) {
 	if os.Getenv("ZEN_PERF_DISABLE_PERSISTED_META_CACHE") == "1" {
 		return
 	}
 	v.metaCacheMu.Lock()
 	generation := v.metaCacheGen
 	v.metaCacheMu.Unlock()
-	if len(metas) == 0 {
-		return
-	}
 	metas = append([]NoteMeta(nil), metas...)
 
 	v.pending.Add(1)
-	go func(metas []NoteMeta, generation uint64) {
+	go func(metas []NoteMeta, generation uint64, sig uint64) {
 		defer v.pending.Done()
 		time.Sleep(time.Second)
 
@@ -1158,7 +1483,7 @@ func (v *Vault) persistNoteMetaCacheSnapshot(metas []NoteMeta) {
 			})
 		}
 		v.metaCacheMu.Unlock()
-		if len(entries) == 0 {
+		if len(metas) > 0 && len(entries) == 0 {
 			return
 		}
 
@@ -1187,8 +1512,15 @@ func (v *Vault) persistNoteMetaCacheSnapshot(metas []NoteMeta) {
 		}
 		if err := os.Rename(temp, target); err != nil {
 			_ = os.Remove(temp)
+			return
 		}
-	}(metas, generation)
+		v.metaCacheMu.Lock()
+		if v.metaCacheGen == generation {
+			v.metaCachePersistedSig = sig
+			v.metaCacheHasPersisted = true
+		}
+		v.metaCacheMu.Unlock()
+	}(metas, generation, sig)
 }
 
 // ListNotes walks every top-level folder and returns metadata for each
@@ -1208,9 +1540,13 @@ func (v *Vault) ListNotes() ([]NoteMeta, error) {
 	defer v.mu.RUnlock()
 	v.hydratePersistedNoteMetaCache()
 
-	settings, err := v.GetSettings()
+	settings, matcher, err := v.getSettingsWithMatcher()
 	if err != nil {
 		return nil, err
+	}
+	rootCanonical, err := filepath.EvalSymlinks(v.root)
+	if err != nil {
+		rootCanonical = v.root
 	}
 	hiddenRootNames := hiddenPrimaryRootNames(settings)
 
@@ -1221,11 +1557,16 @@ func (v *Vault) ListNotes() ([]NoteMeta, error) {
 
 	files := []noteFile{}
 	for _, folder := range AllFolders {
-		folderRoot, err := v.folderRoot(folder)
+		folderRoot := v.folderRootForSettings(folder, settings)
+		allowed, err := v.walkRootAllowed(folderRoot, rootCanonical, matcher)
 		if err != nil {
 			return nil, err
 		}
-		isPrimaryRoot := folder == FolderInbox && filepath.Clean(folderRoot) == filepath.Clean(v.root)
+		if !allowed {
+			continue
+		}
+		cleanFolderRoot := filepath.Clean(folderRoot)
+		isPrimaryRoot := folder == FolderInbox && cleanFolderRoot == filepath.Clean(v.root)
 		err = filepath.WalkDir(folderRoot, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
 				if isSkippableWalkErr(err) {
@@ -1248,28 +1589,42 @@ func (v *Vault) ListNotes() ([]NoteMeta, error) {
 				// folders or attachments, and the renderer draws the database
 				// itself rather than its directory.
 				if isPrimaryRoot && path != folderRoot {
-					parent := filepath.Dir(path)
-					if filepath.Clean(parent) == filepath.Clean(folderRoot) {
-						if shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
-							return filepath.SkipDir
-						}
+					if filepath.Clean(filepath.Dir(path)) == cleanFolderRoot && shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
+						return filepath.SkipDir
+					}
+				}
+				if path != v.root {
+					rel, relErr := filepath.Rel(v.root, path)
+					if relErr != nil {
+						return nil
+					}
+					relRoot := filepath.ToSlash(rel)
+					if IsBundlePrivatePath(relRoot) || matcher.prunes(relRoot) {
+						return filepath.SkipDir
 					}
 				}
 				return nil
 			}
 			if isPrimaryRoot {
-				parent := filepath.Dir(path)
-				if filepath.Clean(parent) == filepath.Clean(folderRoot) {
-					if shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
-						return filepath.SkipDir
-					}
+				if filepath.Clean(filepath.Dir(path)) == cleanFolderRoot && shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
+					return nil
 				}
 			}
-			if !strings.EqualFold(filepath.Ext(d.Name()), ".md") && !isExcalidrawName(d.Name()) && !isCanvasName(d.Name()) {
+			if !isFirstClassNoteName(d.Name()) {
 				return nil
 			}
-			if v.checkVisibleAbs(path) != nil {
+			rel, relErr := filepath.Rel(v.root, path)
+			if relErr != nil {
 				return nil
+			}
+			relRoot := filepath.ToSlash(rel)
+			if IsBundlePrivatePath(relRoot) || matcher.excluded(relRoot) {
+				return nil
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				if _, ok := v.walkSymlinkInfo(path, rootCanonical, matcher, true); !ok {
+					return nil
+				}
 			}
 			files = append(files, noteFile{folder: folder, path: path})
 			return nil
@@ -1280,6 +1635,8 @@ func (v *Vault) ListNotes() ([]NoteMeta, error) {
 	}
 
 	results := make([]NoteMeta, len(files))
+	stamps := make([]noteMetaCacheEntry, len(files))
+	hits := make([]bool, len(files))
 	ok := make([]bool, len(files))
 	limit := noteMetaReadLimit
 	if len(files) < limit {
@@ -1289,7 +1646,7 @@ func (v *Vault) ListNotes() ([]NoteMeta, error) {
 	// Resolved once for the whole scan, not once per note: this loop reads a
 	// meta per file across a pool of goroutines, and resolving inside would
 	// open and stat vault.json (and take settingsMu) for every one of them.
-	preambleFolder := v.typstPreambleFolder()
+	preambleFolder := resolveTypstPreambleFolder(settings)
 	var wg sync.WaitGroup
 	for index, file := range files {
 		wg.Add(1)
@@ -1297,20 +1654,33 @@ func (v *Vault) ListNotes() ([]NoteMeta, error) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			meta, err := v.readMetaWithPreambleFolder(file.folder, file.path, preambleFolder)
+			meta, entry, hit, err := v.readMetaWithCacheStatus(file.folder, file.path, preambleFolder)
 			if err != nil {
 				return // skip unreadable files silently
 			}
 			results[index] = meta
+			stamps[index] = entry
+			hits[index] = hit
 			ok[index] = true
 		}(index, file)
 	}
 	wg.Wait()
 
 	out := make([]NoteMeta, 0, len(files))
+	sigEntries := make([]noteMetaSigEntry, 0, len(files))
+	allHit := true
 	for index, meta := range results {
 		if ok[index] {
+			if !hits[index] {
+				allHit = false
+			}
 			out = append(out, meta)
+			sigEntries = append(sigEntries, noteMetaSigEntry{
+				path:    meta.Path,
+				folder:  meta.Folder,
+				mtimeMs: stamps[index].mtimeMs,
+				size:    stamps[index].size,
+			})
 		}
 	}
 
@@ -1318,7 +1688,28 @@ func (v *Vault) ListNotes() ([]NoteMeta, error) {
 	assignSiblingOrder(out, func(m NoteMeta) string {
 		return filepath.Dir(m.Path)
 	}, func(m *NoteMeta, i int) { m.SiblingOrder = i })
-	v.persistNoteMetaCacheSnapshot(out)
+	for i := range out {
+		sigEntries[i].siblingOrder = out[i].SiblingOrder
+	}
+	sig := noteMetaSnapshotSignature(sigEntries)
+	skipPersist := false
+	if allHit {
+		v.metaCacheMu.Lock()
+		matchesPersisted := v.metaCacheHasPersisted && v.metaCachePersistedSig == sig
+		v.metaCacheMu.Unlock()
+		if matchesPersisted {
+			if _, statErr := os.Stat(v.noteMetaCachePath()); statErr == nil {
+				skipPersist = true
+			}
+		} else if len(out) == 0 {
+			if _, statErr := os.Stat(v.noteMetaCachePath()); errors.Is(statErr, os.ErrNotExist) {
+				skipPersist = true
+			}
+		}
+	}
+	if !skipPersist {
+		v.persistNoteMetaCacheSnapshot(out, sig)
+	}
 	return out, nil
 }
 
@@ -1331,22 +1722,54 @@ func assignSiblingOrder[T any](list []T, key func(T) string, set func(*T, int)) 
 	}
 }
 
+func clampFormSubpath(subpath string) string {
+	if strings.IndexByte(subpath, '.') < 0 {
+		return subpath
+	}
+	parts := strings.Split(subpath, "/")
+	for i, part := range parts {
+		if isFormDirName(part) {
+			return strings.Join(parts[:i+1], "/")
+		}
+	}
+	return subpath
+}
+
 // ListFolders enumerates every non-root subdirectory under each top-level folder.
 func (v *Vault) ListFolders() ([]FolderEntry, error) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	settings, err := v.GetSettings()
+	settings, matcher, err := v.getSettingsWithMatcher()
 	if err != nil {
 		return nil, err
+	}
+	rootCanonical, err := filepath.EvalSymlinks(v.root)
+	if err != nil {
+		rootCanonical = v.root
 	}
 	hiddenRootNames := hiddenPrimaryRootNames(settings)
 	out := []FolderEntry{}
 	for _, folder := range AllFolders {
-		folderRoot, err := v.folderRoot(folder)
+		folderRoot := v.folderRootForSettings(folder, settings)
+		allowed, err := v.walkRootAllowed(folderRoot, rootCanonical, matcher)
 		if err != nil {
 			return nil, err
 		}
-		isPrimaryRoot := folder == FolderInbox && filepath.Clean(folderRoot) == filepath.Clean(v.root)
+		if !allowed {
+			continue
+		}
+		cleanFolderRoot := filepath.Clean(folderRoot)
+		isPrimaryRoot := folder == FolderInbox && cleanFolderRoot == filepath.Clean(v.root)
+		candidates := []string{}
+		visible := map[string]bool{}
+		markVisible := func(subpath string) {
+			for cur := subpath; cur != "." && cur != "" && cur != "/"; cur = posixpath.Dir(cur) {
+				if visible[cur] {
+					break
+				}
+				visible[cur] = true
+			}
+		}
 		err = filepath.WalkDir(folderRoot, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
 				if isSkippableWalkErr(err) {
@@ -1354,43 +1777,95 @@ func (v *Vault) ListFolders() ([]FolderEntry, error) {
 				}
 				return err
 			}
-			if !d.IsDir() {
-				return nil
-			}
-			if path == folderRoot {
-				return nil
-			}
-			if strings.HasPrefix(d.Name(), ".") {
-				return filepath.SkipDir
-			}
-			if isPrimaryRoot {
-				parent := filepath.Dir(path)
-				if filepath.Clean(parent) == filepath.Clean(folderRoot) {
-					if shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
+			if d.IsDir() {
+				if path == folderRoot {
+					return nil
+				}
+				if strings.HasPrefix(d.Name(), ".") {
+					return filepath.SkipDir
+				}
+				if isPrimaryRoot {
+					if filepath.Clean(filepath.Dir(path)) == cleanFolderRoot && shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
 						return filepath.SkipDir
 					}
 				}
-			}
-			rel, err := filepath.Rel(folderRoot, path)
-			if err != nil {
+				relRootRaw, relErr := filepath.Rel(v.root, path)
+				if relErr != nil {
+					return nil
+				}
+				relRoot := filepath.ToSlash(relRootRaw)
+				if IsBundlePrivatePath(relRoot) || matcher.prunes(relRoot) {
+					return filepath.SkipDir
+				}
+				relSub, relErr := filepath.Rel(folderRoot, path)
+				if relErr != nil {
+					return nil
+				}
+				subpath := filepath.ToSlash(relSub)
+				clamped := clampFormSubpath(subpath)
+				if clamped != subpath {
+					if !matcher.excluded(relRoot) {
+						markVisible(clamped)
+					}
+					return nil
+				}
+				candidates = append(candidates, subpath)
+				if !matcher.excluded(relRoot) {
+					markVisible(subpath)
+					// A `<Name>.base` database folder is listed (the renderer shows it as
+					// a database) but its internals are not exposed as folders.
+					if isFormDirName(d.Name()) {
+						return filepath.SkipDir
+					}
+				}
 				return nil
 			}
-			if v.checkVisibleAbs(path) != nil && !v.visibleDescendant(path) {
+			if strings.HasPrefix(d.Name(), ".") || IsAtomicWriteTempPath(d.Name()) {
 				return nil
 			}
-			out = append(out, FolderEntry{
-				Folder:  folder,
-				Subpath: filepath.ToSlash(rel),
-			})
-			// A `<Name>.base` database folder is listed (the renderer shows it as
-			// a database) but its internals are not exposed as folders.
-			if isFormDirName(d.Name()) {
-				return filepath.SkipDir
+			if isPrimaryRoot {
+				if filepath.Clean(filepath.Dir(path)) == cleanFolderRoot && shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
+					return nil
+				}
 			}
+			dirPath := filepath.Dir(path)
+			if filepath.Clean(dirPath) == cleanFolderRoot {
+				return nil
+			}
+			relSubDir, relErr := filepath.Rel(folderRoot, dirPath)
+			if relErr != nil {
+				return nil
+			}
+			clampedDir := clampFormSubpath(filepath.ToSlash(relSubDir))
+			if visible[clampedDir] {
+				return nil
+			}
+			relRootRaw, relErr := filepath.Rel(v.root, path)
+			if relErr != nil {
+				return nil
+			}
+			relRoot := filepath.ToSlash(relRootRaw)
+			if IsBundlePrivatePath(relRoot) || matcher.excluded(relRoot) {
+				return nil
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				if _, ok := v.walkSymlinkInfo(path, rootCanonical, matcher, false); !ok {
+					return nil
+				}
+			}
+			markVisible(clampedDir)
 			return nil
 		})
 		if err != nil {
 			return nil, err
+		}
+		for _, subpath := range candidates {
+			if visible[subpath] {
+				out = append(out, FolderEntry{
+					Folder:  folder,
+					Subpath: subpath,
+				})
+			}
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -1406,88 +1881,14 @@ func (v *Vault) ListFolders() ([]FolderEntry, error) {
 	return out, nil
 }
 
-// ListAssets walks the attachments directory.
+// ListAssets returns all visible vault assets (with usage counts) derived from
+// the incremental link/asset cache.
 func (v *Vault) ListAssets() ([]AssetMeta, error) {
-	v.mu.RLock()
-	defer v.mu.RUnlock()
-	out := []AssetMeta{}
-	var walk func(dir string) error
-	walk = func(dir string) error {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			if isSkippableWalkErr(err) {
-				return nil
-			}
-			return err
-		}
-		for index, entry := range entries {
-			name := entry.Name()
-			if strings.HasPrefix(name, ".") || IsAtomicWriteTempPath(name) {
-				continue
-			}
-			full := filepath.Join(dir, name)
-			if !entry.IsDir() && v.checkVisibleAbs(full) != nil {
-				continue
-			}
-			if entry.IsDir() {
-				if filepath.Clean(dir) == filepath.Clean(v.root) && name == internalVaultDir {
-					continue
-				}
-				if isFormDirName(name) {
-					continue // database folder — its data.csv/schema.json aren't assets
-				}
-				if err := walk(full); err != nil {
-					if isSkippableWalkErr(err) {
-						continue
-					}
-					return err
-				}
-				continue
-			}
-			isLink := entry.Type()&os.ModeSymlink != 0
-			if (!entry.Type().IsRegular() && !isLink) || strings.EqualFold(filepath.Ext(name), ".md") || isExcalidrawName(name) || isCanvasName(name) {
-				continue
-			}
-			info, err := entry.Info()
-			if err != nil {
-				continue
-			}
-			rel, err := filepath.Rel(v.root, full)
-			if err != nil {
-				continue
-			}
-			if isLink {
-				// A link to a file inside the vault is an attachment like any
-				// other: asset requests serve it through SafeJoin, and the web
-				// app calls an embed missing from this list "not on this
-				// device". A link that escapes the vault is refused there, so
-				// it is left out here too, as is a broken one or one to a
-				// folder.
-				if _, err := SafeJoin(v.root, filepath.ToSlash(rel)); err != nil {
-					continue
-				}
-				if info, err = os.Stat(full); err != nil || !info.Mode().IsRegular() {
-					continue
-				}
-			}
-			out = append(out, AssetMeta{
-				Path:         filepath.ToSlash(rel),
-				Name:         name,
-				Kind:         kindForExt(strings.ToLower(filepath.Ext(name))),
-				SiblingOrder: index,
-				Size:         info.Size(),
-				UpdatedAt:    info.ModTime().UnixMilli(),
-			})
-		}
-		return nil
-	}
-	if err := walk(v.root); err != nil {
+	idx, err := v.Links()
+	if err != nil {
 		return nil, err
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return out[i].UpdatedAt > out[j].UpdatedAt
-	})
-	return out, nil
+	return idx.Assets(), nil
 }
 
 func (v *Vault) HasAssetsDir() bool {
@@ -1544,6 +1945,11 @@ func buildNoteMeta(relPosix, title string, folder NoteFolder, info os.FileInfo, 
 		meta.Excerpt = BuildExcerpt(canvasText(bodyStr))
 		return meta
 	}
+	if isMermaidName(relPosix) {
+		meta.Type = "mermaid"
+		meta.DisplayTitle = mermaidDisplayTitle(bodyStr, title)
+		return meta
+	}
 	meta.DisplayTitle, meta.Aliases = displayMetadata(bodyStr, title)
 	meta.Wikilinks = ExtractWikilinks(bodyStr)
 	meta.AssetEmbeds = ExtractAssetEmbeds(bodyStr)
@@ -1570,13 +1976,21 @@ func (v *Vault) readMetaWithPreambleFolder(
 	folder NoteFolder,
 	abs, preambleFolder string,
 ) (NoteMeta, error) {
+	meta, _, _, err := v.readMetaWithCacheStatus(folder, abs, preambleFolder)
+	return meta, err
+}
+
+func (v *Vault) readMetaWithCacheStatus(
+	folder NoteFolder,
+	abs, preambleFolder string,
+) (NoteMeta, noteMetaCacheEntry, bool, error) {
 	info, err := os.Stat(abs)
 	if err != nil {
-		return NoteMeta{}, err
+		return NoteMeta{}, noteMetaCacheEntry{}, false, err
 	}
 	rel, err := filepath.Rel(v.root, abs)
 	if err != nil {
-		return NoteMeta{}, err
+		return NoteMeta{}, noteMetaCacheEntry{}, false, err
 	}
 	relPosix := filepath.ToSlash(rel)
 	statMtimeMs := mtimeMs(info)
@@ -1587,29 +2001,29 @@ func (v *Vault) readMetaWithPreambleFolder(
 		cached.size == info.Size() &&
 		cached.meta.Path == relPosix &&
 		cached.meta.Folder == folder {
-		meta := cached.meta
 		v.metaCacheMu.Unlock()
-		return meta, nil
+		return cached.meta, cached, true, nil
 	}
 	v.metaCacheMu.Unlock()
 
 	body, err := os.ReadFile(abs)
 	if err != nil {
-		return NoteMeta{}, err
+		return NoteMeta{}, noteMetaCacheEntry{}, false, err
 	}
 	bodyStr := string(body)
 
 	title := strings.TrimSuffix(filepath.Base(abs), filepath.Ext(abs))
 
 	meta := buildNoteMeta(relPosix, title, folder, info, bodyStr, preambleFolder)
-	v.metaCacheMu.Lock()
-	v.metaCache[abs] = noteMetaCacheEntry{
+	entry := noteMetaCacheEntry{
 		mtimeMs: statMtimeMs,
 		size:    info.Size(),
 		meta:    meta,
 	}
+	v.metaCacheMu.Lock()
+	v.metaCache[abs] = entry
 	v.metaCacheMu.Unlock()
-	return meta, nil
+	return meta, entry, false, nil
 }
 
 func (v *Vault) ReadNote(rel string) (NoteContent, error) {
@@ -2011,6 +2425,43 @@ func (v *Vault) CreateExcalidraw(folder NoteFolder, title, subpath string) (Note
 		return NoteMeta{}, err
 	}
 	if err := os.WriteFile(abs, []byte(emptyExcalidrawJSON), v.fileMode); err != nil {
+		return NoteMeta{}, err
+	}
+	v.invalidateTextSearchCache()
+	return v.readMeta(folder, abs)
+}
+
+// CreateMermaid writes a new `.mmd` Mermaid diagram under folder/subpath and
+// returns its meta.
+func (v *Vault) CreateMermaid(folder NoteFolder, title, subpath string) (NoteMeta, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !IsValidFolder(folder) {
+		return NoteMeta{}, fmt.Errorf("invalid folder: %s", folder)
+	}
+	if title == "" {
+		title = defaultTitle()
+	}
+	title = sanitizeFileStem(title)
+	dir, err := v.folderRoot(folder)
+	if err != nil {
+		return NoteMeta{}, err
+	}
+	if subpath != "" {
+		sub, err := SafeJoin(dir, subpath)
+		if err != nil {
+			return NoteMeta{}, err
+		}
+		dir = sub
+	}
+	abs := uniquePath(dir, title, mermaidExt)
+	if err := v.checkVisibleAbs(abs); err != nil {
+		return NoteMeta{}, err
+	}
+	if err := os.MkdirAll(dir, v.dirMode); err != nil {
+		return NoteMeta{}, err
+	}
+	if err := os.WriteFile(abs, []byte(emptyMermaidDiagram), v.fileMode); err != nil {
 		return NoteMeta{}, err
 	}
 	v.invalidateTextSearchCache()
@@ -2633,9 +3084,13 @@ func (v *Vault) ScanTasks() ([]Task, error) {
 func (v *Vault) ScanTasksWith(opts ParseTasksOptions) ([]Task, error) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	settings, err := v.GetSettings()
+	settings, matcher, err := v.getSettingsWithMatcher()
 	if err != nil {
 		return nil, err
+	}
+	rootCanonical, err := filepath.EvalSymlinks(v.root)
+	if err != nil {
+		rootCanonical = v.root
 	}
 	excluded := tasksExcludedFolders(settings)
 	included := tasksIncludedFolders(settings)
@@ -2646,11 +3101,13 @@ func (v *Vault) ScanTasksWith(opts ParseTasksOptions) ([]Task, error) {
 	hiddenRootNames := hiddenPrimaryRootNames(settings)
 	all := []Task{}
 	for _, folder := range []NoteFolder{FolderInbox, FolderQuick, FolderArchive} {
-		folderRoot, err := v.folderRoot(folder)
-		if err != nil {
-			return nil, err
+		folderRoot := v.folderRootForSettings(folder, settings)
+		allowed, _ := v.walkRootAllowed(folderRoot, rootCanonical, matcher)
+		if !allowed {
+			continue
 		}
-		isPrimaryRoot := folder == FolderInbox && filepath.Clean(folderRoot) == filepath.Clean(v.root)
+		cleanFolderRoot := filepath.Clean(folderRoot)
+		isPrimaryRoot := folder == FolderInbox && cleanFolderRoot == filepath.Clean(v.root)
 		_ = filepath.WalkDir(folderRoot, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
 				return nil
@@ -2664,21 +3121,25 @@ func (v *Vault) ScanTasksWith(opts ParseTasksOptions) ([]Task, error) {
 				// desktop scans tasks straight off its note list, so skipping here
 				// would have the two disagree about what a note is (#527).
 				if isPrimaryRoot && path != folderRoot {
-					parent := filepath.Dir(path)
-					if filepath.Clean(parent) == filepath.Clean(folderRoot) {
-						if shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
-							return filepath.SkipDir
-						}
+					if filepath.Clean(filepath.Dir(path)) == cleanFolderRoot && shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
+						return filepath.SkipDir
+					}
+				}
+				if path != v.root {
+					rel, relErr := filepath.Rel(v.root, path)
+					if relErr != nil {
+						return nil
+					}
+					relRoot := filepath.ToSlash(rel)
+					if IsBundlePrivatePath(relRoot) || matcher.prunes(relRoot) {
+						return filepath.SkipDir
 					}
 				}
 				return nil
 			}
 			if isPrimaryRoot {
-				parent := filepath.Dir(path)
-				if filepath.Clean(parent) == filepath.Clean(folderRoot) {
-					if shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
-						return nil
-					}
+				if filepath.Clean(filepath.Dir(path)) == cleanFolderRoot && shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
+					return nil
 				}
 			}
 			if !strings.EqualFold(filepath.Ext(d.Name()), ".md") {
@@ -2688,8 +3149,13 @@ func (v *Vault) ScanTasksWith(opts ParseTasksOptions) ([]Task, error) {
 			relPosix := filepath.ToSlash(rel)
 			// Before the read: with Task folders set, most of a vault is
 			// outside them and never needs opening.
-			if ExcludedPath(relPosix, settings.ExcludedPaths) || v.checkVisibleAbs(path) != nil || isPathExcludedFromTasks(relPosix, excluded, included) {
+			if IsBundlePrivatePath(relPosix) || matcher.excluded(relPosix) || isPathExcludedFromTasks(relPosix, excluded, included) {
 				return nil
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				if _, ok := v.walkSymlinkInfo(path, rootCanonical, matcher, true); !ok {
+					return nil
+				}
 			}
 			body, err := os.ReadFile(path)
 			if err != nil {
@@ -2755,19 +3221,24 @@ func (v *Vault) SearchCapabilities() TextSearchCapabilities {
 func (v *Vault) textSearchFilesLocked() (uint64, []textSearchFile, error) {
 	h := fnv.New64a()
 	files := []textSearchFile{}
-	settings, err := v.GetSettings()
+	settings, matcher, err := v.getSettingsWithMatcher()
 	if err != nil {
 		return 0, nil, err
 	}
+	rootCanonical, err := filepath.EvalSymlinks(v.root)
+	if err != nil {
+		rootCanonical = v.root
+	}
 	hiddenRootNames := hiddenPrimaryRootNames(settings)
 	for _, folder := range []NoteFolder{FolderInbox, FolderQuick, FolderArchive} {
-		folderRoot, err := v.folderRoot(folder)
-		if err != nil {
-			return 0, nil, err
-		}
+		folderRoot := v.folderRootForSettings(folder, settings)
 		cleanFolderRoot := filepath.Clean(folderRoot)
 		isPrimaryRoot := folder == FolderInbox && cleanFolderRoot == filepath.Clean(v.root)
 		fmt.Fprintf(h, "folder\x00%s\x00%s\x00%t\x00", folder, filepath.ToSlash(cleanFolderRoot), isPrimaryRoot)
+		allowed, _ := v.walkRootAllowed(folderRoot, rootCanonical, matcher)
+		if !allowed {
+			continue
+		}
 		_ = filepath.WalkDir(folderRoot, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
 				return nil
@@ -2777,35 +3248,48 @@ func (v *Vault) textSearchFilesLocked() (uint64, []textSearchFile, error) {
 					return filepath.SkipDir
 				}
 				if isPrimaryRoot && path != folderRoot {
-					parent := filepath.Dir(path)
-					if filepath.Clean(parent) == cleanFolderRoot {
-						if shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
-							return filepath.SkipDir
-						}
+					if filepath.Clean(filepath.Dir(path)) == cleanFolderRoot && shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
+						return filepath.SkipDir
+					}
+				}
+				if path != v.root {
+					rel, relErr := filepath.Rel(v.root, path)
+					if relErr != nil {
+						return nil
+					}
+					relRoot := filepath.ToSlash(rel)
+					if IsBundlePrivatePath(relRoot) || matcher.prunes(relRoot) {
+						return filepath.SkipDir
 					}
 				}
 				return nil
 			}
 			if isPrimaryRoot {
-				parent := filepath.Dir(path)
-				if filepath.Clean(parent) == cleanFolderRoot {
-					if shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
-						return nil
-					}
+				if filepath.Clean(filepath.Dir(path)) == cleanFolderRoot && shouldHidePrimaryRootName(d.Name(), hiddenRootNames) {
+					return nil
 				}
 			}
-			if !strings.EqualFold(filepath.Ext(d.Name()), ".md") && !isCanvasName(d.Name()) {
-				return nil
-			}
-			if v.checkVisibleAbs(path) != nil {
-				return nil
-			}
-			info, err := d.Info()
-			if err != nil {
+			if !strings.EqualFold(filepath.Ext(d.Name()), ".md") && !isCanvasName(d.Name()) && !isMermaidName(d.Name()) {
 				return nil
 			}
 			rel, _ := filepath.Rel(v.root, path)
 			relPosix := filepath.ToSlash(rel)
+			if IsBundlePrivatePath(relPosix) || matcher.excluded(relPosix) {
+				return nil
+			}
+			var info fs.FileInfo
+			if d.Type()&fs.ModeSymlink != 0 {
+				var ok bool
+				info, ok = v.walkSymlinkInfo(path, rootCanonical, matcher, true)
+				if !ok {
+					return nil
+				}
+			} else {
+				info, err = d.Info()
+				if err != nil {
+					return nil
+				}
+			}
 			title := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 			modNano := info.ModTime().UnixNano()
 			size := info.Size()
@@ -2857,7 +3341,12 @@ func (v *Vault) textSearchCandidatesLocked() ([]textSearchCandidate, error) {
 			if isCanvasName(file.relPosix) {
 				text = canvasText(text)
 			}
-			title, _ := displayMetadata(string(body), file.title)
+			var title string
+			if isMermaidName(file.relPosix) {
+				title = mermaidDisplayTitle(string(body), file.title)
+			} else {
+				title, _ = displayMetadata(string(body), file.title)
+			}
 			lines := strings.Split(text, "\n")
 			offset := 0
 			candidates := make([]textSearchCandidate, 0, len(lines))
@@ -2984,6 +3473,7 @@ func (v *Vault) ImportAsset(notePath, filename string, body io.Reader) (Imported
 		return ImportedAsset{}, err
 	}
 	rel := filepath.ToSlash(relFromRoot)
+	v.InvalidateLinks(rel)
 	kind := kindForExt(strings.ToLower(filepath.Ext(abs)))
 	markdown := makeAssetMarkdown(rel, kind, filepath.Base(abs))
 	return ImportedAsset{
@@ -3066,6 +3556,7 @@ func (v *Vault) renameAssetFile(rel, nextName string) (AssetMeta, string, error)
 			return AssetMeta{}, "", err
 		}
 	}
+	v.InvalidateLinks("")
 	meta, err := v.assetMetaForAbs(destAbs)
 	return meta, before.Path, err
 }
@@ -3122,6 +3613,7 @@ func (v *Vault) moveAssetFile(rel, targetDir string) (AssetMeta, string, error) 
 	if err := os.Rename(srcAbs, destAbs); err != nil {
 		return AssetMeta{}, "", err
 	}
+	v.InvalidateLinks("")
 	meta, err := v.assetMetaForAbs(destAbs)
 	return meta, before.Path, err
 }
@@ -3138,8 +3630,11 @@ func (v *Vault) assertAssetFile(rel string) (string, error) {
 			return "", errors.New("cannot modify internal ZenNotes files")
 		}
 	}
-	if strings.EqualFold(filepath.Ext(trimmed), ".md") {
-		return "", errors.New("use note actions to modify markdown notes")
+	if isFirstClassNoteName(trimmed) {
+		if strings.EqualFold(filepath.Ext(trimmed), ".md") {
+			return "", errors.New("use note actions to modify markdown notes")
+		}
+		return "", errors.New("use note actions to modify note files")
 	}
 	abs, err := v.visibleJoin(v.root, trimmed)
 	if err != nil {
@@ -3199,8 +3694,11 @@ func cleanAssetFilename(name string) (string, error) {
 	if trimmed == "" || trimmed == "." || trimmed == ".." {
 		return "", errors.New("asset name is required")
 	}
-	if strings.EqualFold(filepath.Ext(trimmed), ".md") {
-		return "", errors.New("use note actions for markdown notes")
+	if isFirstClassNoteName(trimmed) {
+		if strings.EqualFold(filepath.Ext(trimmed), ".md") {
+			return "", errors.New("use note actions for markdown notes")
+		}
+		return "", errors.New("use note actions for note files")
 	}
 	return trimmed, nil
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -21,12 +22,46 @@ import (
 	"github.com/ZenNotes/znserver/web"
 )
 
+func parseCLIArgs(args []string) (dataDir string, hostProtocol bool, err error) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--host-protocol":
+			hostProtocol = true
+		case arg == "--data-dir":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
+				return "", false, errors.New("--data-dir requires a non-empty path")
+			}
+			i++
+			dataDir = strings.TrimSpace(args[i])
+		case strings.HasPrefix(arg, "--data-dir="):
+			val := strings.TrimSpace(strings.TrimPrefix(arg, "--data-dir="))
+			if val == "" {
+				return "", false, errors.New("--data-dir requires a non-empty path")
+			}
+			dataDir = val
+		}
+	}
+	return dataDir, hostProtocol, nil
+}
+
 func main() {
+	cliDataDir, hostProtocol, cliErr := parseCLIArgs(os.Args[1:])
+	if cliErr != nil {
+		log.Fatalf("invalid arguments: %v", cliErr)
+	}
+	if hostProtocol {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"protocol": 1, "capability": "znserver-host-protocol-v1"})
+		return
+	}
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	// First, so a bug report carries the version even when startup fails below.
 	log.Printf("ZenNotes Server: v%s", znserver.Version())
 
 	cfg := config.Load()
+	if cliDataDir != "" {
+		cfg.MaxaDataDir = cliDataDir
+	}
 	if strings.TrimSpace(cfg.AuthToken) == "" && !cfg.AllowInsecureNoAuth && !bindIsLoopback(cfg.Bind) {
 		log.Fatal("refusing to start without an auth token on a non-loopback bind; set ZENNOTES_AUTH_TOKEN, point ZENNOTES_AUTH_TOKEN_FILE at a readable token file, or set ZENNOTES_ALLOW_INSECURE_NOAUTH=1 to override")
 	}
@@ -36,41 +71,50 @@ func main() {
 	}
 	logStartupBanner(cfg)
 
-	v, err := vault.New(cfg.VaultPath, vault.Options{
-		FileMode:      cfg.VaultFileMode,
-		DirMode:       cfg.VaultDirMode,
-		MaxAssetBytes: cfg.MaxAssetBytes,
-	})
-	if err != nil {
-		if errors.Is(err, os.ErrPermission) {
-			logVaultPermissionHelp(cfg.VaultPath, err)
-			os.Exit(1)
-		}
-		log.Fatalf("vault init: %v", err)
-	}
-
-	if config.LegacyVaultConfigExists(v.Root()) {
-		log.Printf("warning: ignoring legacy vault config at %s; server secrets now stay in host config only", config.LegacyVaultConfigPath(v.Root()))
-	}
-
-	// Never fatal: where inotify is restricted (e.g. unprivileged LXC) the
-	// watcher falls back to a no-op so the server still serves the vault. (#179)
-	w := watcher.StartOrDisabled(v.Root(), cfg.DisableWatcher)
-	defer w.Close()
-
-	// Seed from the vault's normalized settings; the watcher re-normalizes for
-	// itself whenever vault.json changes, so both agree on the folder layout.
-	if settings, err := v.GetSettings(); err == nil {
-		w.SetFolderPaths(settings.SystemFolderPaths)
-	}
-
 	dist, err := web.Dist()
 	if err != nil {
 		log.Printf("warning: embedded web bundle not available: %v", err)
 		dist = nil
 	}
 
-	srv := httpserver.New(v, w, dist, cfg)
+	var srv *httpserver.Server
+	if cfg.MultiProject {
+		srv, err = httpserver.NewMultiProject(dist, cfg)
+		if err != nil {
+			log.Fatalf("multi-project init: %v", err)
+		}
+	} else {
+		v, err := vault.New(cfg.VaultPath, vault.Options{
+			FileMode:      cfg.VaultFileMode,
+			DirMode:       cfg.VaultDirMode,
+			MaxAssetBytes: cfg.MaxAssetBytes,
+		})
+		if err != nil {
+			if errors.Is(err, os.ErrPermission) {
+				logVaultPermissionHelp(cfg.VaultPath, err)
+				os.Exit(1)
+			}
+			log.Fatalf("vault init: %v", err)
+		}
+
+		if config.LegacyVaultConfigExists(v.Root()) {
+			log.Printf("warning: ignoring legacy vault config at %s; server secrets now stay in host config only", config.LegacyVaultConfigPath(v.Root()))
+		}
+
+		// Never fatal: where inotify is restricted (e.g. unprivileged LXC) the
+		// watcher falls back to a no-op so the server still serves the vault. (#179)
+		w := watcher.StartOrDisabled(v.Root(), cfg.DisableWatcher)
+		defer w.Close()
+
+		// Seed from the vault's normalized settings; the watcher re-normalizes for
+		// itself whenever vault.json changes, so both agree on the folder layout.
+		if settings, err := v.GetSettings(); err == nil {
+			w.SetFolderPaths(settings.SystemFolderPaths)
+		}
+
+		srv = httpserver.New(v, w, dist, cfg)
+	}
+
 	defer srv.Close()
 	httpSrv := &http.Server{
 		Addr:         cfg.Bind,
@@ -126,7 +170,11 @@ func logVaultPermissionHelp(vaultPath string, err error) {
 }
 
 func logStartupBanner(cfg config.Config) {
-	log.Printf("vault:        %s", cfg.VaultPath)
+	if cfg.MultiProject {
+		log.Printf("mode:         multi-project")
+	} else {
+		log.Printf("vault:        %s", cfg.VaultPath)
+	}
 	log.Printf("bind:         %s", cfg.Bind)
 	authMode := "ZENNOTES_AUTH_TOKEN required"
 	if strings.TrimSpace(cfg.AuthToken) == "" {

@@ -33,6 +33,7 @@ type LinkIndex struct {
 	References []Reference
 	targets    []linkTarget
 	Notes      []NoteMeta
+	assets     []AssetMeta
 	outgoing   map[string][]Reference
 	backlinks  map[string][]Reference
 	unresolved []Reference

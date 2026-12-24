@@ -21,3 +21,21 @@ func TestBindIsLoopbackTreatsEmptyHostAsNonLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCLIArgsDataDir(t *testing.T) {
+	dir, proto, err := parseCLIArgs([]string{"--data-dir", "/tmp/maxa-data"})
+	if err != nil || proto || dir != "/tmp/maxa-data" {
+		t.Fatalf("unexpected parse result: dir=%q proto=%v err=%v", dir, proto, err)
+	}
+	dir, proto, err = parseCLIArgs([]string{"--data-dir=/tmp/maxa-eq"})
+	if err != nil || proto || dir != "/tmp/maxa-eq" {
+		t.Fatalf("unexpected parse result: dir=%q proto=%v err=%v", dir, proto, err)
+	}
+	if _, _, err := parseCLIArgs([]string{"--data-dir"}); err == nil {
+		t.Fatal("expected error when --data-dir value is missing")
+	}
+	_, proto, err = parseCLIArgs([]string{"--host-protocol"})
+	if err != nil || !proto {
+		t.Fatalf("expected --host-protocol true, got proto=%v err=%v", proto, err)
+	}
+}

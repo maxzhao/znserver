@@ -205,6 +205,46 @@ func TestWatcherDoesNotSurfaceInternalDirAsFolder(t *testing.T) {
 	}
 }
 
+func TestWatcherFindsVaultSettingsCreatedBeforeInternalDirectoryWatch(t *testing.T) {
+	root := t.TempDir()
+	w := newTestWatcher(t, root)
+	events, unsubscribe := w.Subscribe()
+	defer unsubscribe()
+	var invalidated bool
+	w.ObserveBundleChanges(func(path, kind string) {
+		if path == vaultSettingsFilePath && kind == "settings" {
+			invalidated = true
+		}
+	})
+
+	// The first save finishes before the loop sees the mkdir. fsnotify only
+	// delivers the parent Create; vault.json did not yet have a directory watch.
+	writeVaultSettings(t, root, `{"excludedPaths":["other/**"]}`)
+	w.handle(fsnotify.Event{Name: filepath.Join(root, internalVaultDir), Op: fsnotify.Create})
+	if !invalidated {
+		t.Fatal("preexisting vault.json was not reported to the bundle index")
+	}
+	if ev := recvChange(t, events); ev.Scope != "vault-settings" || ev.Path != vaultSettingsFilePath || ev.Kind != "add" {
+		t.Fatalf("settings event = %+v", ev)
+	}
+	if len(w.excludedPaths) != 1 || w.excludedPaths[0] != "other/**" {
+		t.Fatalf("watcher exclusions = %v", w.excludedPaths)
+	}
+
+	internal := filepath.Join(root, internalVaultDir)
+	if err := os.RemoveAll(internal); err != nil {
+		t.Fatal(err)
+	}
+	invalidated = false
+	w.handle(fsnotify.Event{Name: internal, Op: fsnotify.Remove})
+	if !invalidated || len(w.excludedPaths) != 0 {
+		t.Fatalf("removing settings directory: invalidated=%v, exclusions=%v", invalidated, w.excludedPaths)
+	}
+	if ev := recvChange(t, events); ev.Scope != "vault-settings" || ev.Path != vaultSettingsFilePath || ev.Kind != "unlink" {
+		t.Fatalf("settings removal event = %+v", ev)
+	}
+}
+
 func TestActiveDistinguishesRealFromDisabledWatcher(t *testing.T) {
 	root := t.TempDir()
 
@@ -390,5 +430,165 @@ func TestWatcherWatchesDirectoriesCreatedWithTheirParent(t *testing.T) {
 	}
 	if _, ok := w.dirs[templates]; !ok {
 		t.Fatalf("child directory created with its parent is not watched")
+	}
+}
+
+func TestWatcherEmitsPipelinesScopeEvents(t *testing.T) {
+	root := t.TempDir()
+	w := newTestWatcher(t, root)
+	ch, unsub := w.Subscribe()
+	defer unsub()
+
+	pDir := filepath.Join(root, "pipelines")
+	if err := os.MkdirAll(pDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w.handle(fsnotify.Event{Name: pDir, Op: fsnotify.Create})
+	ev1 := recvChange(t, ch)
+	ev2 := recvChange(t, ch)
+	if ev1.Scope != "folder" || ev2.Scope != "pipelines" || ev2.Kind != "add" {
+		t.Fatalf("unexpected pipelines dir create events: %+v, %+v", ev1, ev2)
+	}
+
+	idx := filepath.Join(pDir, "index.md")
+	_ = os.WriteFile(idx, []byte("# index\n"), 0o600)
+	w.handle(fsnotify.Event{Name: idx, Op: fsnotify.Create})
+	evIdx := recvChange(t, ch)
+	if evIdx.Scope == "pipelines" {
+		t.Fatalf("index.md unexpectedly emitted pipelines scope: %+v", evIdx)
+	}
+
+	flow := filepath.Join(pDir, "demo-flow.md")
+	_ = os.WriteFile(flow, []byte("---\ntitle: demo\n---\n"), 0o600)
+	w.handle(fsnotify.Event{Name: flow, Op: fsnotify.Create})
+	_ = recvChange(t, ch)
+	evFlowAdd := recvChange(t, ch)
+	if evFlowAdd.Scope != "pipelines" || evFlowAdd.Kind != "add" || evFlowAdd.Path != "pipelines/demo-flow.md" {
+		t.Fatalf("unexpected pipeline add event: %+v", evFlowAdd)
+	}
+
+	_ = os.Remove(flow)
+	w.handle(fsnotify.Event{Name: flow, Op: fsnotify.Remove})
+	_ = recvChange(t, ch)
+	evFlowDel := recvChange(t, ch)
+	if evFlowDel.Scope != "pipelines" || evFlowDel.Kind != "unlink" || evFlowDel.Path != "pipelines/demo-flow.md" {
+		t.Fatalf("unexpected pipeline unlink event: %+v", evFlowDel)
+	}
+}
+
+func TestWatcherExclusionPruningExemptsInternalDirAndReconciles(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{
+		".zennotes/comments",
+		".zennotes/templates",
+		"tmp/deep/sub",
+		"ignored/nested",
+		"inbox/sub",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(rel)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeVaultSettings(t, root, `{"excludedPaths":["tmp/","ignored/",".zennotes/"]}`)
+
+	w, err := Start(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	// Must watch root, .zennotes (+ subdirs despite ".zennotes/" exclusion), and inbox.
+	for _, mustWatch := range []string{
+		root,
+		filepath.Join(root, ".zennotes"),
+		filepath.Join(root, ".zennotes/comments"),
+		filepath.Join(root, ".zennotes/templates"),
+		filepath.Join(root, "inbox"),
+		filepath.Join(root, "inbox/sub"),
+	} {
+		if _, ok := w.dirs[mustWatch]; !ok {
+			t.Fatalf("expected %s to be watched", mustWatch)
+		}
+	}
+	// Must prune excluded subtrees at Start.
+	for _, mustPrune := range []string{
+		filepath.Join(root, "tmp"),
+		filepath.Join(root, "tmp/deep"),
+		filepath.Join(root, "tmp/deep/sub"),
+		filepath.Join(root, "ignored"),
+		filepath.Join(root, "ignored/nested"),
+	} {
+		if _, ok := w.dirs[mustPrune]; ok {
+			t.Fatalf("expected %s to be pruned at Start", mustPrune)
+		}
+	}
+
+	events, unsub := w.Subscribe()
+	defer unsub()
+
+	// .zennotes/templates remains live even though ".zennotes/" is in excludedPaths.
+	tpl := filepath.Join(root, ".zennotes/templates/custom.md")
+	if err := os.WriteFile(tpl, []byte("# template"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tplDeadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-events:
+			if ev.Scope == "templates" && ev.Path == ".zennotes/templates/custom.md" {
+				goto tplOK
+			}
+		case <-tplDeadline:
+			t.Fatal("timed out waiting for .zennotes template event")
+		}
+	}
+tplOK:
+
+	// Reconcile watches dynamically when excludedPaths changes:
+	// un-exclude ignored/, newly exclude inbox/.
+	writeVaultSettings(t, root, `{"excludedPaths":["tmp/","inbox/"]}`)
+	settingsDeadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-events:
+			if ev.Scope == "vault-settings" {
+				goto settingsOK
+			}
+		case <-settingsDeadline:
+			t.Fatal("timed out waiting for vault-settings event")
+		}
+	}
+settingsOK:
+
+	// Now write a file inside newly un-excluded ignored/nested/live.md and newly excluded inbox/sub/muted.md.
+	if err := os.WriteFile(filepath.Join(root, "inbox/sub/muted.md"), []byte("muted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "ignored/nested/live.md"), []byte("live"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	liveDeadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-events:
+			if ev.Path == "inbox/sub/muted.md" {
+				t.Fatalf("newly excluded path emitted event: %+v", ev)
+			}
+			if ev.Path == "ignored/nested/live.md" {
+				goto reconciledOK
+			}
+		case <-liveDeadline:
+			t.Fatal("newly un-excluded directory did not emit watch event after reconcileWatches")
+		}
+	}
+reconciledOK:
+	if _, ok := w.dirs[filepath.Join(root, "ignored/nested")]; !ok {
+		t.Fatal("ignored/nested missing from w.dirs after reconcileWatches")
+	}
+	if _, ok := w.dirs[filepath.Join(root, "inbox/sub")]; ok {
+		t.Fatal("inbox/sub still in w.dirs after reconcileWatches")
+	}
+	if _, ok := w.dirs[filepath.Join(root, ".zennotes/templates")]; !ok {
+		t.Fatal(".zennotes/templates lost from w.dirs after reconcileWatches")
 	}
 }

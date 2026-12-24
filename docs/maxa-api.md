@@ -179,11 +179,34 @@ The Web host supports `#ext/<name>/<view>` and virtual pane tabs. Modules export
 
 ## Project activity order
 
-Authenticated `GET /api/maxa/activity-order` returns `{"order":["<name>/<view id>",...]}` from `<ZENNOTES_VAULT_PATH>/_meta.yaml`, key `zennotes.activity_order`. A missing file, mapping or key returns `{"order":[]}`. These routes also work under `ZENNOTES_BASE_PATH` and the legacy root API mount. `_meta.yaml` is excluded from ordinary vault/asset access.
+Authenticated `GET /api/maxa/activity-order` is read-only and returns any legacy `{"order":["schedule","knowledge","<name>/<view id>",...]}` from `<ZENNOTES_VAULT_PATH>/_meta.yaml`, key `zennotes.activity_order`, as a migration seed. A missing file, mapping or key returns `{"order":[]}`. These routes also work under `ZENNOTES_BASE_PATH` and the legacy root API mount. `_meta.yaml` is excluded from ordinary vault/asset access.
 
-`PUT /api/maxa/activity-order` accepts `{"order":[...]}` with at most 256 unique strings; both parts must use the extension name grammar. Missing/null/non-array orders, invalid IDs and duplicates return `400` without writing. A missing metadata file returns `409`, never creates it. Successful writes update only the activity-order value (or insert the missing key/mapping), retain unrelated bytes, key order and comments, and atomically replace the file with its existing permissions. Invalid YAML, duplicate target keys, symlinks, anchored target values or an observed concurrent metadata edit return `409` rather than risk changing other metadata.
+`PUT /api/maxa/activity-order` and `POST /api/maxa/activity-order` are deprecated no-ops that validate `{"order":[...]}` (`400` on invalid input) and return `200` with `{"order":[...],"deprecated":true}` and header `Deprecation: true` without reading, creating, or modifying `_meta.yaml`. Persist activity order via `/api/preferences` instead.
 
 The client displays saved matching valid views first, then remaining views by manifest `order` (ties retain extension/view listing order), then invalid extensions. Mouse drag and touch long-press drag operate only within valid views. Saving writes current valid IDs followed by unmatched saved IDs; failure rolls back the optimistic order and shows a dismissible notice outside navigation. Changes are project-wide tracked metadata, not browser-local preferences. Do not add manifest `order` to packages targeting older servers whose strict decoder does not accept it.
+
+## Project brand metadata and bitmap assets
+
+Projects keep `schema_version: 2` in `<project_root>/.maxa/_meta.yaml` with `name` as the stable identifier and optional display/brand fields:
+
+- `alias`: optional single-line display name (trimmed `1..64` runes and UTF-16 code units, no control characters). Display surfaces prefer `alias`, falling back to `name`. Schedule availability (`project_name`) also prefers `alias`.
+- `icon` and `preview`: optional canonical POSIX paths relative to `.maxa/`. When a key is omitted, the server probes `.maxa/icon.png` or `.maxa/preview.png`. When a key is explicitly present (including `null`, empty, missing, or invalid), only that configured path is checked with no fallback to the default path.
+
+Path and file safety constraints:
+
+- `_meta.yaml` is read strictly inside `.maxa/` via `os.OpenRoot`, non-symlink regular file, maximum `128 KiB`.
+- Brand asset paths must reject leading `/` or `~`, `\`, `:`, control characters, empty/`.`/`..` segments, and sensitive/runtime paths (`_meta.yaml`, `.git/**`, `.zennotes/**`, `history/**`, `tmp/**`, `**/.zenbundle/**`, `artifacts/bundles/**`, `tmp/zenbundle/**`).
+- Intermediate directories and target files must not be symlinks; targets must be non-empty regular files (`icon <= 2 MiB`, `preview <= 10 MiB`).
+- Only bitmap formats are allowed: `.png` (`image/png`), `.webp` (`image/webp`), `.jpg`/`.jpeg` (`image/jpeg`), verified by magic bytes matching the extension. SVG/SVGZ and other document formats are rejected.
+
+Authenticated directory and asset routes (all work under `ZENNOTES_BASE_PATH`):
+
+- `GET /api/projects` (multi-project host): keeps `name` unchanged and adds `alias`, `icon_url`, `preview_url` (explicit `null` when absent or when a project is disabled/unavailable). Registry `projects.json` remains strict schema 1 with five entry fields.
+- `GET /api/workspace` (multi-project `scope: "project"` and legacy single-project mode): adds `alias`, `icon_url`, `preview_url` under `project`.
+- `GET|HEAD /api/projects/{slug}/brand/{kind}` (multi-project host, `kind` in `icon|preview`): serves bitmap bytes via `os.OpenRoot` without opening the project's Vault, Watcher, or link index. Returns `404` for unknown/disabled/unavailable projects, invalid kinds, or missing/unsafe assets.
+- `GET|HEAD /api/maxa/brand/{kind}` (legacy single-project mode, legacy root mount, and `/p/{slug}/api/maxa/brand/{kind}`): serves the current Vault's brand bitmap with the same validation.
+
+Brand URLs include `?v=<mtime_hex>-<size_hex>`. Responses set `Content-Type` to the verified image MIME, `X-Content-Type-Options: nosniff`, and `ETag: "<v>"`. Matching `?v=` returns `Cache-Control: private, max-age=31536000, immutable`; missing or mismatched `?v=` returns `Cache-Control: private, no-cache`. Conditional `If-None-Match`, `HEAD`, and byte ranges are supported via `http.ServeContent`.
 
 ## Fork release assets and build provenance
 

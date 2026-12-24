@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -34,11 +35,53 @@ type Watcher struct {
 	// remove/rename event (which can't be os.Stat'd) can still be recognized
 	// as a folder change. Only touched from the single loop goroutine (and
 	// Start, before the loop begins), so it needs no separate lock.
-	dirs map[string]struct{}
+	dirs     map[string]struct{}
+	dirInfos map[string]os.FileInfo
 	// folderPaths holds the systemFolderPaths from vault settings for
 	// classifying note paths to folder IDs.
-	folderPaths   map[string]string
-	excludedPaths []string
+	folderPaths      map[string]string
+	excludedPaths    []string
+	exclusionMatcher *vault.ExclusionMatcher
+	bundleObserver   func(path, kind string)
+}
+
+func (w *Watcher) trackDir(abs string, info os.FileInfo) {
+	w.dirs[abs] = struct{}{}
+	if info != nil {
+		if w.dirInfos == nil {
+			w.dirInfos = map[string]os.FileInfo{}
+		}
+		w.dirInfos[abs] = info
+	}
+}
+
+func (w *Watcher) untrackDir(abs string) {
+	delete(w.dirs, abs)
+	delete(w.dirInfos, abs)
+}
+
+func (w *Watcher) sameFileTrackedElsewhere(abs string) bool {
+	oldInfo, ok := w.dirInfos[abs]
+	if !ok || oldInfo == nil {
+		return false
+	}
+	for otherPath, otherInfo := range w.dirInfos {
+		if otherPath == abs || otherInfo == nil {
+			continue
+		}
+		if os.SameFile(oldInfo, otherInfo) {
+			if _, err := os.Stat(otherPath); err == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (w *Watcher) getExclusionMatcher() *vault.ExclusionMatcher {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.exclusionMatcher
 }
 
 func (w *Watcher) SetFolderPaths(paths map[string]string) {
@@ -59,31 +102,59 @@ func (w *Watcher) getFolderPaths() map[string]string {
 // normalizer rejects, `trash: "assets"` say, would otherwise make the watcher
 // route assets/ events to Trash while the vault, which classifies against the
 // normalized settings, disagrees.
-func (w *Watcher) reloadFolderPaths() {
+func (w *Watcher) reloadFolderPaths() bool {
 	settingsPath := filepath.Join(w.root, vaultSettingsFilePath)
 	raw, err := os.ReadFile(settingsPath)
 	if err != nil {
 		// A deleted vault.json means no overrides, which is what the vault
 		// reports too. Any other read error leaves the last known paths in place.
 		if os.IsNotExist(err) {
-			w.SetFolderPaths(nil)
+			matcher := vault.CompileExclusions(nil)
 			w.mu.Lock()
+			changed := !slices.Equal(w.excludedPaths, nil)
+			w.folderPaths = nil
 			w.excludedPaths = nil
+			w.exclusionMatcher = matcher
 			w.mu.Unlock()
+			return changed
 		}
-		return
+		return false
 	}
 	var settings struct {
 		SystemFolderPaths map[string]string `json:"systemFolderPaths"`
 		ExcludedPaths     []string          `json:"excludedPaths"`
 	}
 	if err := json.Unmarshal(raw, &settings); err != nil {
-		return
+		return false
 	}
-	w.SetFolderPaths(vault.NormalizeSystemFolderPaths(settings.SystemFolderPaths))
+	normalizedPaths := vault.NormalizeSystemFolderPaths(settings.SystemFolderPaths)
+	matcher := vault.CompileExclusions(settings.ExcludedPaths)
 	w.mu.Lock()
+	changed := !slices.Equal(w.excludedPaths, settings.ExcludedPaths)
+	w.folderPaths = normalizedPaths
 	w.excludedPaths = settings.ExcludedPaths
+	w.exclusionMatcher = matcher
 	w.mu.Unlock()
+	return changed
+}
+
+func (w *Watcher) shouldPruneDir(absPath, name string, matcher *vault.ExclusionMatcher) bool {
+	if absPath == w.root {
+		return false
+	}
+	if strings.HasPrefix(name, ".") && name != internalVaultDir {
+		return true
+	}
+	rel := w.relativePath(absPath)
+	if vault.IsBundlePrivatePath(rel) {
+		return true
+	}
+	// .zennotes and its descendants must remain watched even when excludedPaths
+	// contains broad patterns such as "**" or ".zennotes/".
+	if rel == internalVaultDir || strings.HasPrefix(rel, internalVaultDir+"/") {
+		return false
+	}
+	return matcher != nil && matcher.Prunes(rel)
 }
 
 func Start(root string) (*Watcher, error) {
@@ -99,7 +170,9 @@ func Start(root string) (*Watcher, error) {
 		dirs:        map[string]struct{}{},
 		folderPaths: nil,
 	}
-	// Recursively add all existing directories under the vault.
+	w.reloadFolderPaths()
+	matcher := w.getExclusionMatcher()
+	// Recursively add all non-pruned directories under the vault.
 	var addErrs int
 	var firstAddErr error
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
@@ -107,8 +180,7 @@ func Start(root string) (*Watcher, error) {
 			return nil
 		}
 		if d.IsDir() {
-			name := d.Name()
-			if path != root && strings.HasPrefix(name, ".") && name != internalVaultDir {
+			if w.shouldPruneDir(path, d.Name(), matcher) {
 				return filepath.SkipDir
 			}
 			// Don't discard the error: inotify can be exhausted or restricted
@@ -120,14 +192,14 @@ func Start(root string) (*Watcher, error) {
 					firstAddErr = addErr
 				}
 			}
-			w.dirs[path] = struct{}{}
+			info, _ := d.Info()
+			w.trackDir(path, info)
 		}
 		return nil
 	})
 	if addErrs > 0 {
 		log.Printf("watcher: could not watch %d director(ies) (first error: %v); live updates may be incomplete — set ZENNOTES_DISABLE_WATCHER=1 if this environment restricts inotify (e.g. unprivileged LXC)", addErrs, firstAddErr)
 	}
-	w.reloadFolderPaths()
 	go w.loop()
 	return w, nil
 }
@@ -273,12 +345,12 @@ func (w *Watcher) templatePath(absPath string) (string, bool) {
 // one Create for the top; its children were created before that watch
 // existed, so without this walk they would stay unwatched until a restart.
 func (w *Watcher) watchSubdirs(dir string) {
+	matcher := w.getExclusionMatcher()
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || path == dir || !d.IsDir() {
 			return nil
 		}
-		name := d.Name()
-		if strings.HasPrefix(name, ".") && name != internalVaultDir {
+		if w.shouldPruneDir(path, d.Name(), matcher) {
 			return filepath.SkipDir
 		}
 		if _, ok := w.dirs[path]; ok {
@@ -287,13 +359,83 @@ func (w *Watcher) watchSubdirs(dir string) {
 		if addErr := w.fs.Add(path); addErr != nil {
 			log.Printf("watcher: cannot watch new directory %s: %v", path, addErr)
 		}
-		w.dirs[path] = struct{}{}
+		info, _ := d.Info()
+		w.trackDir(path, info)
 		w.broadcastFolder(path, "add")
 		return nil
 	})
 }
 
+func (w *Watcher) reconcileWatches() {
+	if w.fs == nil {
+		return
+	}
+	matcher := w.getExclusionMatcher()
+	for dir := range w.dirs {
+		if dir == w.root {
+			continue
+		}
+		if w.shouldPruneDir(dir, filepath.Base(dir), matcher) {
+			if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() && !w.sameFileTrackedElsewhere(dir) {
+				_ = w.fs.Remove(dir)
+			}
+			w.untrackDir(dir)
+		}
+	}
+	_ = filepath.WalkDir(w.root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return nil
+		}
+		if w.shouldPruneDir(path, d.Name(), matcher) {
+			return filepath.SkipDir
+		}
+		if _, ok := w.dirs[path]; ok {
+			return nil
+		}
+		if addErr := w.fs.Add(path); addErr != nil {
+			log.Printf("watcher: cannot watch directory %s: %v", path, addErr)
+		}
+		info, _ := d.Info()
+		w.trackDir(path, info)
+		return nil
+	})
+}
+
+// ObserveBundleChanges attaches the bundle index consumer before its initial scan.
+// The callback must only enqueue work and must not call back into Watcher.
+func (w *Watcher) ObserveBundleChanges(callback func(path, kind string)) <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.bundleObserver = callback
+	return w.stopCh
+}
+
+func (w *Watcher) bundleChange(path, kind string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.closed && w.bundleObserver != nil {
+		w.bundleObserver(path, kind)
+	}
+}
+
+func (w *Watcher) vaultSettingsChanged(kind string) {
+	if w.reloadFolderPaths() {
+		w.reconcileWatches()
+	}
+	w.bundleChange(vaultSettingsFilePath, "settings")
+	w.broadcast(vault.ChangeEvent{
+		Kind:   kind,
+		Path:   vaultSettingsFilePath,
+		Folder: vault.FolderInbox,
+		Scope:  "vault-settings",
+	})
+}
+
 func (w *Watcher) handle(ev fsnotify.Event) {
+	relPosix := w.relativePath(ev.Name)
+	if vault.IsBundlePrivatePath(relPosix) {
+		return
+	}
 	base := filepath.Base(ev.Name)
 	// The scratch file every atomic write renames from. Its create/write/rename
 	// burst is not a vault change, and since the name does not end in .md a
@@ -307,13 +449,24 @@ func (w *Watcher) handle(ev fsnotify.Event) {
 	info, statErr := os.Stat(ev.Name)
 	if statErr == nil && info.IsDir() {
 		if ev.Op&fsnotify.Create != 0 {
+			if w.shouldPruneDir(ev.Name, base, w.getExclusionMatcher()) {
+				return
+			}
 			if err := w.fs.Add(ev.Name); err != nil {
 				log.Printf("watcher: cannot watch new directory %s: %v", ev.Name, err)
 			}
-			w.dirs[ev.Name] = struct{}{}
-			// An empty folder produces no note event, so clients would never
-			// learn about it until a manual refresh. Surface it explicitly.
-			w.broadcastFolder(ev.Name, "add")
+			w.trackDir(ev.Name, info)
+			if relPosix == internalVaultDir {
+				// A first write can create vault.json before we attach this
+				// directory watch. Reconcile it after Add: earlier writes are
+				// visible on disk, and later writes produce their own events.
+				if st, err := os.Stat(filepath.Join(w.root, vaultSettingsFilePath)); err == nil && st.Mode().IsRegular() {
+					w.vaultSettingsChanged("add")
+				}
+			} else {
+				// Empty directories produce no note event of their own.
+				w.broadcastFolder(ev.Name, "add")
+			}
 			w.watchSubdirs(ev.Name)
 		}
 		return
@@ -322,28 +475,35 @@ func (w *Watcher) handle(ev fsnotify.Event) {
 	// it anymore, so the tracking set is what tells us it was a folder.
 	if statErr != nil {
 		if _, ok := w.dirs[ev.Name]; ok {
-			delete(w.dirs, ev.Name)
-			w.broadcastFolder(ev.Name, "unlink")
+			prefix := ev.Name + string(filepath.Separator)
+			for child := range w.dirs {
+				if strings.HasPrefix(child, prefix) {
+					if !w.sameFileTrackedElsewhere(child) {
+						_ = w.fs.Remove(child)
+					}
+					w.untrackDir(child)
+				}
+			}
+			w.untrackDir(ev.Name)
+			if relPosix == internalVaultDir {
+				w.vaultSettingsChanged("unlink")
+			} else {
+				w.broadcastFolder(ev.Name, "unlink")
+			}
 			return
 		}
 	}
-	relPosix := w.relativePath(ev.Name)
 	if relPosix == "" {
 		return
 	}
 	if relPosix == vaultSettingsFilePath {
-		w.reloadFolderPaths()
-		kind := eventKind(ev, statErr == nil)
-		if kind == "" {
-			return
+		if kind := eventKind(ev, statErr == nil); kind != "" {
+			w.vaultSettingsChanged(kind)
 		}
-		w.broadcast(vault.ChangeEvent{
-			Kind:   kind,
-			Path:   relPosix,
-			Folder: vault.FolderInbox,
-			Scope:  "vault-settings",
-		})
 		return
+	}
+	if base == "zenbundle.json" && eventKind(ev, statErr == nil) != "" {
+		w.bundleChange(relPosix, "manifest")
 	}
 	if notePath, ok := w.commentsNotePath(ev.Name); ok {
 		kind := eventKind(ev, statErr == nil)
@@ -406,6 +566,25 @@ func (w *Watcher) handle(ev fsnotify.Event) {
 	}
 
 	w.broadcast(change)
+	if isPipelineInstancePath(relPosix) {
+		w.broadcast(vault.ChangeEvent{
+			Kind:   kind,
+			Path:   relPosix,
+			Folder: folder,
+			Scope:  "pipelines",
+		})
+	}
+}
+
+func isPipelineInstancePath(relPosix string) bool {
+	if !strings.HasPrefix(relPosix, "pipelines/") {
+		return false
+	}
+	rest := relPosix[len("pipelines/"):]
+	if rest == "" || strings.Contains(rest, "/") || !strings.HasSuffix(rest, ".md") {
+		return false
+	}
+	return rest != "index.md" && rest != "log.md" && rest != "README.md"
 }
 
 // exists says whether the path was still on disk when the event was handled,
@@ -433,9 +612,10 @@ func eventKind(ev fsnotify.Event, exists bool) string {
 
 func (w *Watcher) broadcastFolder(absPath, kind string) {
 	rel := w.relativePath(absPath)
-	if rel == "" {
+	if rel == "" || vault.IsBundlePrivatePath(rel) {
 		return
 	}
+	w.bundleChange(rel, "folder")
 	folder, ok := vault.FolderForRelativePathWithSettings(rel, w.getFolderPaths())
 	if !ok {
 		return
@@ -446,13 +626,29 @@ func (w *Watcher) broadcastFolder(absPath, kind string) {
 		Folder: folder,
 		Scope:  "folder",
 	})
+	if rel == "pipelines" {
+		w.broadcast(vault.ChangeEvent{
+			Kind:   kind,
+			Path:   rel,
+			Folder: folder,
+			Scope:  "pipelines",
+		})
+	}
 }
 
 func (w *Watcher) broadcast(change vault.ChangeEvent) {
 	w.mu.Lock()
-	if change.Scope != "vault-settings" && vault.ExcludedPath(change.Path, w.excludedPaths) {
-		w.mu.Unlock()
-		return
+	if change.Scope != "vault-settings" && change.Scope != "templates" {
+		excluded := false
+		if w.exclusionMatcher != nil {
+			excluded = w.exclusionMatcher.Excluded(change.Path)
+		} else if len(w.excludedPaths) > 0 {
+			excluded = vault.ExcludedPath(change.Path, w.excludedPaths)
+		}
+		if excluded {
+			w.mu.Unlock()
+			return
+		}
 	}
 	for ch := range w.subs {
 		select {

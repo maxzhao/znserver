@@ -54,8 +54,11 @@ func cleanDeletedAssetPath(rel string) (string, error) {
 			return "", errors.New("cannot restore internal ZenNotes files")
 		}
 	}
-	if strings.EqualFold(filepath.Ext(normalized), ".md") {
-		return "", errors.New("use note actions to restore markdown notes")
+	if isFirstClassNoteName(normalized) {
+		if strings.EqualFold(filepath.Ext(normalized), ".md") {
+			return "", errors.New("use note actions to restore markdown notes")
+		}
+		return "", errors.New("use note actions to restore note files")
 	}
 	return normalized, nil
 }
@@ -81,6 +84,11 @@ func (v *Vault) DuplicateAsset(rel string) (AssetMeta, error) {
 	}
 	if err := copyFile(srcAbs, destAbs, v.fileMode); err != nil {
 		return AssetMeta{}, err
+	}
+	if relDest, relErr := filepath.Rel(v.root, destAbs); relErr == nil {
+		v.InvalidateLinks(filepath.ToSlash(relDest))
+	} else {
+		v.InvalidateLinks("")
 	}
 	return v.assetMetaForAbs(destAbs)
 }
@@ -135,6 +143,7 @@ func (v *Vault) DeleteAsset(rel string) (DeletedAsset, error) {
 		_ = os.RemoveAll(trashDir)
 		return DeletedAsset{}, err
 	}
+	v.InvalidateLinks(deleted.Path)
 	return deleted, nil
 }
 
@@ -242,6 +251,11 @@ func (v *Vault) RestoreDeletedAsset(deleted DeletedAsset) (AssetMeta, error) {
 	}
 	if err := os.RemoveAll(trashDir); err != nil {
 		return AssetMeta{}, err
+	}
+	if relFinal, relErr := filepath.Rel(v.root, finalAbs); relErr == nil {
+		v.InvalidateLinks(filepath.ToSlash(relFinal))
+	} else {
+		v.InvalidateLinks("")
 	}
 	return v.assetMetaForAbs(finalAbs)
 }
