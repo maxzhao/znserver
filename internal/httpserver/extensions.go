@@ -29,9 +29,11 @@ func validExtensionName(s string) bool { return len(s) <= 64 && extensionName.Ma
 func validRequiresMeta(s string) bool  { return requiresMetaPath.MatchString(s) }
 
 type extensionView struct {
-	ID        string            `json:"id"`
-	Title     string            `json:"title"`
-	TitleI18n map[string]string `json:"title_i18n,omitempty"`
+	ID          string            `json:"id"`
+	Title       string            `json:"title"`
+	TitleI18n   map[string]string `json:"title_i18n,omitempty"`
+	Slot        string            `json:"slot,omitempty"`
+	GlobalVault *bool             `json:"global_vault,omitempty"`
 }
 type extensionService struct {
 	Command []string `json:"command"`
@@ -173,12 +175,36 @@ func readExtension(name, source, root, project string) extension {
 	}
 	var viewFields []map[string]json.RawMessage
 	_ = json.Unmarshal(fields["views"], &viewFields)
+	effectiveScopeForViews := m.Scope
+	if effectiveScopeForViews == "" {
+		effectiveScopeForViews = "project"
+	}
 	for i, view := range viewFields {
-		if !extensionFields(view, "id", "title", "title_i18n") {
+		if !extensionFields(view, "id", "title", "title_i18n", "slot", "global_vault") {
 			return invalid("invalid view fields")
 		}
 		if rawI18n, ok := view["title_i18n"]; ok && !validTitleI18n(rawI18n, m.Views[i].TitleI18n) {
 			return invalid("invalid view title_i18n")
+		}
+		if rawSlot, ok := view["slot"]; ok {
+			if bytes.Equal(bytes.TrimSpace(rawSlot), []byte("null")) {
+				return invalid("invalid view slot")
+			}
+			slot := m.Views[i].Slot
+			if slot != "tab" && slot != "sidebar" {
+				return invalid("invalid view slot")
+			}
+			if slot == "sidebar" && effectiveScopeForViews != "project" {
+				return invalid("sidebar views require project scope")
+			}
+		}
+		if rawGV, ok := view["global_vault"]; ok {
+			if bytes.Equal(bytes.TrimSpace(rawGV), []byte("null")) {
+				return invalid("invalid view global_vault")
+			}
+			if effectiveScopeForViews != "project" {
+				return invalid("view global_vault is only allowed for project scope")
+			}
 		}
 	}
 	if m.Order != nil && (*m.Order < 0 || *m.Order > 10000) {
@@ -492,6 +518,22 @@ func (h *multiProjectHost) globalExtensions() ([]extension, error) {
 		isGlobalVaultExt := globalVaultRoot != "" && e.GlobalVault
 		if e.Scope != "singleton" && !isGlobalVaultExt && e.Error == nil {
 			delete(selected, name)
+			continue
+		}
+		if isGlobalVaultExt && e.Scope != "singleton" && e.Error == nil {
+			filteredViews := make([]extensionView, 0, len(e.Views))
+			for _, v := range e.Views {
+				if v.GlobalVault != nil && !*v.GlobalVault {
+					continue
+				}
+				filteredViews = append(filteredViews, v)
+			}
+			if len(filteredViews) == 0 {
+				delete(selected, name)
+				continue
+			}
+			e.Views = filteredViews
+			selected[name] = e
 		}
 	}
 	for _, name := range h.registry.SingletonExports {

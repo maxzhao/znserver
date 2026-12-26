@@ -1365,3 +1365,143 @@ func TestExtensionsTitleI18nPassthrough(t *testing.T) {
 		})
 	}
 }
+
+func TestExtensionsViewSlotValidation(t *testing.T) {
+	_, ts, project, _ := extServer(t, "", "")
+	pkg := extPackage(t, project, "slot-demo", "Slot Demo", "")
+	manifestPath := filepath.Join(pkg, "web", "extension.json")
+
+	// Omitted slot remains compatible and omitted from serialized JSON.
+	extWrite(t, manifestPath, `{"schema":1,"title":"Slot Demo","module":"main.mjs","views":[{"id":"board","title":"Board"}]}`)
+	raw := expectMultiStatus(t, extGet(t, ts.URL+"/api/ext"), 200)
+	if strings.Contains(raw, `"slot"`) {
+		t.Fatalf("expected omitted slot to stay omitted, got %s", raw)
+	}
+	e := extList(t, ts.URL+"/api/ext")[0]
+	if e.Error != nil || len(e.Views) != 1 || e.Views[0].Slot != "" {
+		t.Fatalf("expected valid default view, got %+v", e)
+	}
+
+	// Valid tab and sidebar slots serialize verbatim.
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"tab", `{"schema":1,"title":"Slot Demo","module":"main.mjs","views":[{"id":"board","title":"Board","slot":"tab"}]}`, `"slot":"tab"`},
+		{"sidebar-default-scope", `{"schema":1,"title":"Slot Demo","module":"main.mjs","views":[{"id":"files","title":"Files","slot":"sidebar"}]}`, `"slot":"sidebar"`},
+		{"sidebar-project-scope", `{"schema":1,"scope":"project","title":"Slot Demo","module":"main.mjs","views":[{"id":"files","title":"Files","slot":"sidebar"}]}`, `"slot":"sidebar"`},
+		{"sidebar-global-vault", `{"schema":1,"scope":"project","global_vault":true,"title":"Slot Demo","module":"main.mjs","views":[{"id":"files","title":"Files","slot":"sidebar"}]}`, `"slot":"sidebar"`},
+		{"multiple-sidebar-views", `{"schema":1,"scope":"project","order":15,"title":"ProjectAdmin","module":"main.mjs","views":[{"id":"files","title":"Files","slot":"sidebar"},{"id":"git","title":"Git","slot":"sidebar"}]}`, `"id":"git","title":"Git","slot":"sidebar"`},
+	} {
+		t.Run("valid-"+tc.name, func(t *testing.T) {
+			extWrite(t, manifestPath, tc.body)
+			body := expectMultiStatus(t, extGet(t, ts.URL+"/api/ext"), 200)
+			if !strings.Contains(body, tc.want) {
+				t.Fatalf("%s: expected %s in %s", tc.name, tc.want, body)
+			}
+			got := extList(t, ts.URL+"/api/ext")[0]
+			if got.Error != nil {
+				t.Fatalf("%s: unexpected error: %+v", tc.name, got)
+			}
+		})
+	}
+
+	// Invalid slots and singleton+sidebar must fail closed.
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"null-slot", `{"schema":1,"title":"Bad","module":"main.mjs","views":[{"id":"files","title":"Files","slot":null}]}`, "invalid view slot"},
+		{"unknown-slot", `{"schema":1,"title":"Bad","module":"main.mjs","views":[{"id":"files","title":"Files","slot":"modal"}]}`, "invalid view slot"},
+		{"non-string-slot", `{"schema":1,"title":"Bad","module":"main.mjs","views":[{"id":"files","title":"Files","slot":123}]}`, "invalid manifest JSON or fields"},
+		{"singleton-sidebar", `{"schema":1,"scope":"singleton","title":"Bad","module":"main.mjs","views":[{"id":"files","title":"Files","slot":"sidebar"}]}`, "sidebar views require project scope"},
+		{"unknown-view-field", `{"schema":1,"title":"Bad","module":"main.mjs","views":[{"id":"files","title":"Files","slot":"sidebar","extra":true}]}`, "invalid manifest JSON or fields"},
+	} {
+		t.Run("invalid-"+tc.name, func(t *testing.T) {
+			extWrite(t, manifestPath, tc.body)
+			got := extList(t, ts.URL+"/api/ext")[0]
+			if got.Error == nil || !strings.Contains(*got.Error, tc.want) {
+				t.Fatalf("%s: expected error containing %q, got %+v", tc.name, tc.want, got)
+			}
+		})
+	}
+}
+
+func TestExtensionsViewGlobalVaultFiltering(t *testing.T) {
+	globalVaultRoot := t.TempDir()
+	globalExtRoot := t.TempDir()
+	alphaRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(alphaRoot, ".maxa"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reg := &ProjectRegistry{
+		Schema:   1,
+		Projects: []RegisteredProject{{ProjectID: "alpha", Slug: "alpha", Name: "Alpha", ProjectRoot: alphaRoot, Enabled: true}},
+	}
+	regPath := filepath.Join(t.TempDir(), "projects.json")
+	saveTestRegistry(t, regPath, reg)
+
+	// Extension with files (global_vault: false) and git (default visible in global vault).
+	paPkg := extPackage(t, globalExtRoot, "project-admin", "ProjectAdmin", "")
+	extWrite(t, filepath.Join(paPkg, "web", "extension.json"), `{"schema":1,"scope":"project","global_vault":true,"title":"ProjectAdmin","module":"main.mjs","views":[{"id":"files","title":"Files","slot":"sidebar","global_vault":false},{"id":"git","title":"Git","slot":"sidebar"}]}`)
+
+	// Extension where every view opts out of global vault should be omitted entirely.
+	hiddenPkg := extPackage(t, globalExtRoot, "hidden-gv", "HiddenGV", "")
+	extWrite(t, filepath.Join(hiddenPkg, "web", "extension.json"), `{"schema":1,"scope":"project","global_vault":true,"title":"HiddenGV","module":"main.mjs","views":[{"id":"only","title":"Only","slot":"sidebar","global_vault":false}]}`)
+
+	// Invalid view global_vault declarations fail closed.
+	badNullPkg := extPackage(t, globalExtRoot, "bad-null-gv", "BadNull", "")
+	extWrite(t, filepath.Join(badNullPkg, "web", "extension.json"), `{"schema":1,"scope":"project","global_vault":true,"title":"BadNull","module":"main.mjs","views":[{"id":"v1","title":"V1","global_vault":null}]}`)
+	badSingletonPkg := extPackage(t, globalExtRoot, "bad-single-gv", "BadSingle", "")
+	extWrite(t, filepath.Join(badSingletonPkg, "web", "extension.json"), `{"schema":1,"scope":"singleton","title":"BadSingle","module":"main.mjs","views":[{"id":"v1","title":"V1","global_vault":false}]}`)
+
+	t.Setenv("ZENNOTES_GLOBAL_VAULT_PATH", globalVaultRoot)
+	static := fstest.MapFS{"index.html": {Data: []byte("<html><head></head><body>shell</body></html>")}}
+	s, err := NewMultiProject(static, config.Config{
+		MultiProject:          true,
+		ProjectsFile:          regPath,
+		GlobalVaultPath:       globalVaultRoot,
+		ExtensionsGlobalRoots: []string{globalExtRoot},
+		AuthToken:             "host-test-token",
+		Bind:                  "127.0.0.1:7878",
+		MaxNoteBytes:          1024 * 1024,
+		MaxAssetBytes:         1024 * 1024,
+		DisableWatcher:        true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Router())
+	t.Cleanup(func() { s.Close(); ts.Close() })
+
+	res := multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/ext", "", true)
+	body := expectMultiStatus(t, res, 200)
+	var list struct {
+		Extensions []extension `json:"extensions"`
+	}
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]extension{}
+	for _, e := range list.Extensions {
+		byName[e.Name] = e
+	}
+	pa, ok := byName["project-admin"]
+	if !ok || pa.Error != nil {
+		t.Fatalf("expected valid project-admin in global extensions, got %+v", byName)
+	}
+	if len(pa.Views) != 1 || pa.Views[0].ID != "git" {
+		t.Fatalf("expected only git view in global mode, got %+v", pa.Views)
+	}
+	if _, ok := byName["hidden-gv"]; ok {
+		t.Fatalf("expected extension with all views hidden to be omitted, got %+v", byName["hidden-gv"])
+	}
+	if bad := byName["bad-null-gv"]; bad.Error == nil || !strings.Contains(*bad.Error, "invalid view global_vault") {
+		t.Fatalf("expected null view global_vault error, got %+v", bad)
+	}
+	if bad := byName["bad-single-gv"]; bad.Error == nil || !strings.Contains(*bad.Error, "view global_vault is only allowed for project scope") {
+		t.Fatalf("expected singleton view global_vault error, got %+v", bad)
+	}
+}
