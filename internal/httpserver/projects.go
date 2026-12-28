@@ -54,9 +54,10 @@ type projectRuntime struct {
 	requests sync.WaitGroup // Add occurs only while the host mutex is held.
 }
 type singletonLease struct {
-	identity string
-	ctx      context.Context
-	cancel   context.CancelFunc
+	identity    string
+	instanceKey string
+	ctx         context.Context
+	cancel      context.CancelFunc
 }
 type multiProjectHost struct {
 	singletons    map[string]singletonLease
@@ -879,6 +880,10 @@ func (h *multiProjectHost) revokeSingletonLocked(name string) {
 	if lease, ok := h.singletons[name]; ok {
 		lease.cancel()
 		delete(h.singletons, name)
+		if lease.instanceKey != "" {
+			h.server.extensions.revoke(lease.instanceKey)
+		}
 	}
 	h.server.extensions.revoke("singleton\x00" + name)
+	h.server.extensions.revoke("global_vault\x00" + name)
 }

@@ -468,7 +468,7 @@ func (s *Server) extensionProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 func extensionLogReference(e extension) string {
-	if e.Scope == "singleton" {
+	if e.Scope == "singleton" || e.logDir != "" {
 		return "host:web-extensions/" + e.Name + ".log"
 	}
 	return extensionLogDir + "/" + e.Name + ".log"

@@ -587,7 +587,7 @@ func (h *multiProjectHost) globalExtensions() ([]extension, error) {
 			}
 			if !ok {
 				ctx, cancel := context.WithCancel(context.Background())
-				lease = singletonLease{identity: identity, ctx: ctx, cancel: cancel}
+				lease = singletonLease{identity: identity, instanceKey: e.instanceKey, ctx: ctx, cancel: cancel}
 				h.singletons[e.Name] = lease
 			}
 			e.lifetime = lease.ctx

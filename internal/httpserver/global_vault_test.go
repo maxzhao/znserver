@@ -316,3 +316,89 @@ func TestMultiProjectGlobalVaultMissingAndFailClosedGuards(t *testing.T) {
 		t.Fatal("HOME GlobalVaultPath must fail closed")
 	}
 }
+
+func TestMultiProjectGlobalVaultHotReloadRevokesServiceSlot(t *testing.T) {
+	globalRoot := t.TempDir()
+	gv, err := vault.New(globalRoot, vault.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gv.Close()
+
+	extRoot := t.TempDir()
+	pkg := filepath.Join(extRoot, "gv-tool")
+	m := extensionManifest{
+		Schema:      1,
+		Scope:       "project",
+		GlobalVault: true,
+		Title:       "GV Tool",
+		Module:      "main.mjs",
+		Styles:      []string{"style.css"},
+		Views:       []extensionView{{ID: "main", Title: "Main"}},
+		Service: &extensionService{
+			Command: []string{os.Args[0], "-test.run=^TestExtensionServiceStub$", "--", "{port}", "{root}", "{project_root}", "ok"},
+			Health:  "/health",
+		},
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extWrite(t, filepath.Join(pkg, "web/extension.json"), string(raw))
+	extWrite(t, filepath.Join(pkg, "web/main.mjs"), "export const activate = () => ({version: 1})")
+	extWrite(t, filepath.Join(pkg, "web/style.css"), ".gv{color:white}")
+
+	regPath := filepath.Join(t.TempDir(), "projects.json")
+	saveTestRegistry(t, regPath, &ProjectRegistry{Schema: 1, Projects: []RegisteredProject{}})
+	t.Setenv("ZENNOTES_GLOBAL_VAULT_PATH", globalRoot)
+	static := fstest.MapFS{"index.html": {Data: []byte("<html><head></head><body>shell</body></html>")}}
+	s, err := NewMultiProject(static, config.Config{
+		MultiProject:          true,
+		ProjectsFile:          regPath,
+		GlobalVaultPath:       globalRoot,
+		ExtensionsGlobalRoots: []string{extRoot},
+		AuthToken:             "host-test-token",
+		Bind:                  "127.0.0.1:7878",
+		DisableWatcher:        true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Router())
+	t.Cleanup(func() { s.Close(); ts.Close() })
+
+	// 1. First request boots the global_vault extension service and returns 200.
+	expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/ext/gv-tool/svc/inspect", "", true), 200)
+
+	// Verify log reference uses host log directory when logDir is set on global_vault extensions.
+	if got := extensionLogReference(extension{Name: "gv-tool", Scope: "project", GlobalVault: true, logDir: "/host/web-extensions"}); got != "host:web-extensions/gv-tool.log" {
+		t.Fatalf("unexpected log reference: %q", got)
+	}
+
+	// 2. Edit static assets so e.Version changes, then trigger extension refresh & proxy again.
+	extWrite(t, filepath.Join(pkg, "web/main.mjs"), "export const activate = () => ({version: 2})")
+	extWrite(t, filepath.Join(pkg, "web/style.css"), ".gv{color:#0a84ff;padding:8px}")
+	expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/ext", "", true), 200)
+	expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/ext/gv-tool/svc/inspect", "", true), 200)
+
+	startsBytes, err := os.ReadFile(filepath.Join(pkg, "starts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	starts := strings.Fields(string(startsBytes))
+	if len(starts) != 2 {
+		t.Fatalf("expected service restart after static asset change (2 starts), got %d (%v)", len(starts), starts)
+	}
+
+	// 3. Verify removing the extension revokes the global_vault slot cleanly.
+	if err := os.RemoveAll(pkg); err != nil {
+		t.Fatal(err)
+	}
+	expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/ext", "", true), 200)
+	s.extensions.mu.Lock()
+	_, stillPresent := s.extensions.slots["global_vault\x00gv-tool"]
+	s.extensions.mu.Unlock()
+	if stillPresent {
+		t.Fatal("global_vault slot was not revoked after extension removal")
+	}
+}
