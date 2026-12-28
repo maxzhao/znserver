@@ -1505,3 +1505,42 @@ func TestExtensionsViewGlobalVaultFiltering(t *testing.T) {
 		t.Fatalf("expected singleton view global_vault error, got %+v", bad)
 	}
 }
+
+func TestExtensionsHomeCardsValidation(t *testing.T) {
+	global := t.TempDir()
+	mk := func(name, manifest string) {
+		pkg := filepath.Join(global, name)
+		extWrite(t, filepath.Join(pkg, "web/extension.json"), manifest)
+		extWrite(t, filepath.Join(pkg, "web/main.mjs"), "export const activate = () => ({views:{}})")
+	}
+	mk("ok-gv", `{"schema":1,"scope":"project","global_vault":true,"title":"OK","module":"main.mjs","views":[{"id":"board","title":"Board"}],"home_cards":[{"id":"summary_1","title":"Summary","workspaces":["global","project"],"size":"md","order":10,"default_visible":true,"target_view":"board"}]}`)
+	mk("bad-unknown", `{"schema":1,"title":"U","module":"main.mjs","views":[{"id":"board","title":"Board"}],"home_cards":[{"id":"c1","title":"C","workspaces":["project"],"target_view":"board","extra":1}]}`)
+	mk("bad-null", `{"schema":1,"title":"N","module":"main.mjs","views":[{"id":"board","title":"Board"}],"home_cards":null}`)
+	mk("bad-singleton-proj", `{"schema":1,"scope":"singleton","title":"S","module":"main.mjs","views":[{"id":"board","title":"Board"}],"home_cards":[{"id":"c1","title":"C","workspaces":["project"],"target_view":"board"}]}`)
+	mk("bad-proj-global", `{"schema":1,"scope":"project","title":"P","module":"main.mjs","views":[{"id":"board","title":"Board"}],"home_cards":[{"id":"c1","title":"C","workspaces":["global"],"target_view":"board"}]}`)
+	mk("bad-target", `{"schema":1,"title":"T","module":"main.mjs","views":[{"id":"board","title":"Board"}],"home_cards":[{"id":"c1","title":"C","workspaces":["project"],"target_view":"missing"}]}`)
+	mk("bad-size", `{"schema":1,"title":"Z","module":"main.mjs","views":[{"id":"board","title":"Board"}],"home_cards":[{"id":"c1","title":"C","workspaces":["project"],"size":"xl","target_view":"board"}]}`)
+
+	got := discoverExtensionRoot(global, "global", "")
+	if e := got["ok-gv"]; e.Error != nil || len(e.HomeCards) != 1 || e.HomeCards[0].ID != "summary_1" || e.HomeCards[0].TargetView != "board" {
+		t.Fatalf("expected valid home_cards passthrough, got %+v", e)
+	}
+	if e := got["bad-unknown"]; e.Error == nil {
+		t.Fatalf("expected unknown home_card field error, got %+v", e)
+	}
+	if e := got["bad-null"]; e.Error == nil {
+		t.Fatalf("expected null home_cards error, got %+v", e)
+	}
+	if e := got["bad-singleton-proj"]; e.Error == nil || !strings.Contains(*e.Error, "singleton home_cards cannot target project workspace") {
+		t.Fatalf("expected singleton->project rejection, got %+v", e)
+	}
+	if e := got["bad-proj-global"]; e.Error == nil || !strings.Contains(*e.Error, "project home_cards without global_vault cannot target global workspace") {
+		t.Fatalf("expected project(no global_vault)->global rejection, got %+v", e)
+	}
+	if e := got["bad-target"]; e.Error == nil || !strings.Contains(*e.Error, "target_view") {
+		t.Fatalf("expected target_view validation error, got %+v", e)
+	}
+	if e := got["bad-size"]; e.Error == nil || !strings.Contains(*e.Error, "home_card size") {
+		t.Fatalf("expected size validation error, got %+v", e)
+	}
+}

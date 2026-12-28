@@ -28,6 +28,8 @@ var (
 func validExtensionName(s string) bool { return len(s) <= 64 && extensionName.MatchString(s) }
 func validRequiresMeta(s string) bool  { return requiresMetaPath.MatchString(s) }
 
+var extensionHomeCardID = regexp.MustCompile(`^[a-z0-9_-]+$`)
+
 type extensionView struct {
 	ID          string            `json:"id"`
 	Title       string            `json:"title"`
@@ -35,22 +37,33 @@ type extensionView struct {
 	Slot        string            `json:"slot,omitempty"`
 	GlobalVault *bool             `json:"global_vault,omitempty"`
 }
+type extensionHomeCard struct {
+	ID             string            `json:"id"`
+	Title          string            `json:"title"`
+	TitleI18n      map[string]string `json:"title_i18n,omitempty"`
+	Workspaces     []string          `json:"workspaces"`
+	Size           string            `json:"size,omitempty"`
+	Order          *int              `json:"order,omitempty"`
+	DefaultVisible *bool             `json:"default_visible,omitempty"`
+	TargetView     string            `json:"target_view"`
+}
 type extensionService struct {
 	Command []string `json:"command"`
 	Health  string   `json:"health,omitempty"`
 }
 type extensionManifest struct {
-	Scope        string            `json:"scope,omitempty"`
-	GlobalVault  bool              `json:"global_vault,omitempty"`
-	RequiresMeta string            `json:"requires_meta,omitempty"`
-	Schema       int               `json:"schema"`
-	Title        string            `json:"title"`
-	TitleI18n    map[string]string `json:"title_i18n,omitempty"`
-	Module       string            `json:"module"`
-	Styles       []string          `json:"styles,omitempty"`
-	Views        []extensionView   `json:"views"`
-	Order        *int              `json:"order,omitempty"`
-	Service      *extensionService `json:"service,omitempty"`
+	Scope        string              `json:"scope,omitempty"`
+	GlobalVault  bool                `json:"global_vault,omitempty"`
+	RequiresMeta string              `json:"requires_meta,omitempty"`
+	Schema       int                 `json:"schema"`
+	Title        string              `json:"title"`
+	TitleI18n    map[string]string   `json:"title_i18n,omitempty"`
+	Module       string              `json:"module"`
+	Styles       []string            `json:"styles,omitempty"`
+	Views        []extensionView     `json:"views"`
+	HomeCards    []extensionHomeCard `json:"home_cards,omitempty"`
+	Order        *int                `json:"order,omitempty"`
+	Service      *extensionService   `json:"service,omitempty"`
 }
 type extension struct {
 	lifetime           context.Context
@@ -59,17 +72,18 @@ type extension struct {
 	OwnerProjectID     string `json:"owner_project_id,omitempty"`
 	logDir             string
 	instanceKey        string
-	Name               string            `json:"name"`
-	Source             string            `json:"source"`
-	Title              string            `json:"title,omitempty"`
-	TitleI18n          map[string]string `json:"title_i18n,omitempty"`
-	Views              []extensionView   `json:"views,omitempty"`
-	Module             string            `json:"module,omitempty"`
-	Styles             []string          `json:"styles"`
-	Service            bool              `json:"service"`
-	Order              *int              `json:"order,omitempty"`
-	Version            string            `json:"version,omitempty"`
-	Error              *string           `json:"error"`
+	Name               string              `json:"name"`
+	Source             string              `json:"source"`
+	Title              string              `json:"title,omitempty"`
+	TitleI18n          map[string]string   `json:"title_i18n,omitempty"`
+	Views              []extensionView     `json:"views,omitempty"`
+	HomeCards          []extensionHomeCard `json:"home_cards,omitempty"`
+	Module             string              `json:"module,omitempty"`
+	Styles             []string            `json:"styles"`
+	Service            bool                `json:"service"`
+	Order              *int                `json:"order,omitempty"`
+	Version            string              `json:"version,omitempty"`
+	Error              *string             `json:"error"`
 	manifest           extensionManifest
 	root, web, project string
 	policyRoot         string
@@ -170,7 +184,7 @@ func readExtension(name, source, root, project string) extension {
 	// Explicit null is not an optional array/object; schema 1 accepts only declared types.
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &fields)
-	if !extensionFields(fields, "schema", "title", "title_i18n", "module", "styles", "views", "order", "service", "scope", "requires_meta", "global_vault") {
+	if !extensionFields(fields, "schema", "title", "title_i18n", "module", "styles", "views", "home_cards", "order", "service", "scope", "requires_meta", "global_vault") {
 		return invalid("invalid manifest fields")
 	}
 	var viewFields []map[string]json.RawMessage
@@ -210,7 +224,7 @@ func readExtension(name, source, root, project string) extension {
 	if m.Order != nil && (*m.Order < 0 || *m.Order > 10000) {
 		return invalid("order must be an integer from 0 to 10000")
 	}
-	for _, k := range []string{"title_i18n", "styles", "service", "order", "scope", "requires_meta", "global_vault"} {
+	for _, k := range []string{"title_i18n", "styles", "home_cards", "service", "order", "scope", "requires_meta", "global_vault"} {
 		if v, ok := fields[k]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			return invalid("invalid " + k)
 		}
@@ -245,6 +259,64 @@ func readExtension(name, source, root, project string) extension {
 			return invalid("invalid or duplicate view")
 		}
 		seen[v.ID] = true
+	}
+	if rawCards, hasCards := fields["home_cards"]; hasCards {
+		var cardFields []map[string]json.RawMessage
+		if err := json.Unmarshal(rawCards, &cardFields); err != nil {
+			return invalid("invalid home_cards")
+		}
+		if len(cardFields) != len(m.HomeCards) {
+			return invalid("invalid home_cards")
+		}
+		seenCards := map[string]bool{}
+		for i, card := range cardFields {
+			if !extensionFields(card, "id", "title", "title_i18n", "workspaces", "size", "order", "default_visible", "target_view") {
+				return invalid("invalid home_card fields")
+			}
+			for _, k := range []string{"title_i18n", "size", "order", "default_visible"} {
+				if v, ok := card[k]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+					return invalid("invalid home_card " + k)
+				}
+			}
+			hc := &m.HomeCards[i]
+			if !extensionHomeCardID.MatchString(hc.ID) || seenCards[hc.ID] || strings.TrimSpace(hc.Title) == "" {
+				return invalid("invalid or duplicate home_card")
+			}
+			seenCards[hc.ID] = true
+			if rawI18n, ok := card["title_i18n"]; ok && !validTitleI18n(rawI18n, hc.TitleI18n) {
+				return invalid("invalid home_card title_i18n")
+			}
+			if len(hc.Workspaces) == 0 {
+				return invalid("invalid home_card workspaces")
+			}
+			seenWS := map[string]bool{}
+			for _, ws := range hc.Workspaces {
+				if ws != "global" && ws != "project" {
+					return invalid("invalid home_card workspace")
+				}
+				if seenWS[ws] {
+					return invalid("duplicate home_card workspace")
+				}
+				seenWS[ws] = true
+				if effectiveScopeForViews == "singleton" && ws == "project" {
+					return invalid("singleton home_cards cannot target project workspace")
+				}
+				if effectiveScopeForViews == "project" && !m.GlobalVault && ws == "global" {
+					return invalid("project home_cards without global_vault cannot target global workspace")
+				}
+			}
+			if rawSize, ok := card["size"]; ok {
+				if len(bytes.TrimSpace(rawSize)) == 0 || (hc.Size != "sm" && hc.Size != "md" && hc.Size != "lg") {
+					return invalid("invalid home_card size")
+				}
+			}
+			if hc.Order != nil && (*hc.Order < 0 || *hc.Order > 10000) {
+				return invalid("home_card order must be an integer from 0 to 10000")
+			}
+			if strings.TrimSpace(hc.TargetView) == "" || !seen[hc.TargetView] {
+				return invalid("home_card target_view must match a declared view")
+			}
+		}
 	}
 	if m.Service != nil {
 		if len(m.Service.Command) == 0 {
@@ -300,6 +372,7 @@ func readExtension(name, source, root, project string) extension {
 	e.Title = m.Title
 	e.TitleI18n = m.TitleI18n
 	e.Views = m.Views
+	e.HomeCards = m.HomeCards
 	e.Service = m.Service != nil
 	e.Version = fmt.Sprintf("%x", hash.Sum(nil))[:12]
 	base := "/api/ext/" + name + "/web/"
