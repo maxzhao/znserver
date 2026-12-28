@@ -18,7 +18,6 @@ import (
 
 	"github.com/ZenNotes/znserver"
 	"github.com/ZenNotes/znserver/internal/config"
-	"github.com/ZenNotes/znserver/internal/pipeline"
 	"github.com/ZenNotes/znserver/internal/vault"
 	"github.com/ZenNotes/znserver/internal/watcher"
 	"github.com/go-chi/chi/v5"
@@ -607,49 +606,14 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, result)
 }
-func vaultHasPipelines(v *vault.Vault) bool {
-	if v == nil {
-		return false
-	}
-	pipelinesDir, err := vault.SafeJoin(v.Root(), "pipelines")
-	if err != nil || !isRealDirNoSymlink(pipelinesDir) {
-		return false
-	}
-	entries, err := os.ReadDir(pipelinesDir)
-	if err != nil {
-		return false
-	}
-	ignored := map[string]bool{"index.md": true, "log.md": true, "README.md": true}
-	for _, de := range entries {
-		name := de.Name()
-		if de.IsDir() || de.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(name, ".md") || ignored[name] {
-			continue
-		}
-		slug := strings.TrimSuffix(name, ".md")
-		if pipeline.ValidateSlug(slug) != nil {
-			continue
-		}
-		rel := "pipelines/" + name
-		if v.IsExcluded(rel) {
-			continue
-		}
-		if abs, jerr := vault.SafeJoin(v.Root(), rel); jerr == nil && isRegularFileNoSymlink(abs) {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *Server) workspaceInfo(w http.ResponseWriter, r *http.Request) {
 	basePath := s.currentConfig().BasePath
-	hasPipelines := vaultHasPipelines(s.currentVault())
 	if s.host == nil {
 		result := map[string]any{
 			"mode":            "single-project",
 			"scope":           "project",
 			"deployment_base": basePath,
 			"api_base":        s.workspaceBase() + "/api",
-			"has_pipelines":   hasPipelines,
 		}
 		if v := s.currentVault(); v != nil {
 			brand := s.vaultBrand(v.Root())
@@ -681,7 +645,6 @@ func (s *Server) workspaceInfo(w http.ResponseWriter, r *http.Request) {
 		"scope":           scope,
 		"deployment_base": basePath,
 		"api_base":        s.workspaceBase() + "/api",
-		"has_pipelines":   hasPipelines,
 	}
 	if s.projectID == "" {
 		result["has_global_vault"] = s.currentVault() != nil

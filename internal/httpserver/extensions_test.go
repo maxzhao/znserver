@@ -1382,7 +1382,7 @@ func TestExtensionsViewSlotValidation(t *testing.T) {
 		t.Fatalf("expected valid default view, got %+v", e)
 	}
 
-	// Valid tab and sidebar slots serialize verbatim.
+	// Valid tab, sidebar, and workbench slots serialize verbatim.
 	for _, tc := range []struct {
 		name string
 		body string
@@ -1393,6 +1393,9 @@ func TestExtensionsViewSlotValidation(t *testing.T) {
 		{"sidebar-project-scope", `{"schema":1,"scope":"project","title":"Slot Demo","module":"main.mjs","views":[{"id":"files","title":"Files","slot":"sidebar"}]}`, `"slot":"sidebar"`},
 		{"sidebar-global-vault", `{"schema":1,"scope":"project","global_vault":true,"title":"Slot Demo","module":"main.mjs","views":[{"id":"files","title":"Files","slot":"sidebar"}]}`, `"slot":"sidebar"`},
 		{"multiple-sidebar-views", `{"schema":1,"scope":"project","order":15,"title":"ProjectAdmin","module":"main.mjs","views":[{"id":"files","title":"Files","slot":"sidebar"},{"id":"git","title":"Git","slot":"sidebar"}]}`, `"id":"git","title":"Git","slot":"sidebar"`},
+		{"workbench-default-scope", `{"schema":1,"title":"Slot Demo","module":"main.mjs","views":[{"id":"workbench","title":"Workbench","slot":"workbench"}]}`, `"slot":"workbench"`},
+		{"workbench-project-scope", `{"schema":1,"scope":"project","title":"Slot Demo","module":"main.mjs","views":[{"id":"workbench","title":"Workbench","slot":"workbench"}]}`, `"slot":"workbench"`},
+		{"sidebar-and-workbench", `{"schema":1,"scope":"project","order":18,"title":"PipelineAdmin","module":"main.mjs","views":[{"id":"pipelines","title":"Pipelines","slot":"sidebar"},{"id":"workbench","title":"Workbench","slot":"workbench"}]}`, `"id":"workbench","title":"Workbench","slot":"workbench"`},
 	} {
 		t.Run("valid-"+tc.name, func(t *testing.T) {
 			extWrite(t, manifestPath, tc.body)
@@ -1407,16 +1410,19 @@ func TestExtensionsViewSlotValidation(t *testing.T) {
 		})
 	}
 
-	// Invalid slots and singleton+sidebar must fail closed.
+	// Invalid slots and singleton+sidebar/workbench must fail closed.
 	for _, tc := range []struct {
 		name string
 		body string
 		want string
 	}{
 		{"null-slot", `{"schema":1,"title":"Bad","module":"main.mjs","views":[{"id":"files","title":"Files","slot":null}]}`, "invalid view slot"},
+		{"empty-slot", `{"schema":1,"title":"Bad","module":"main.mjs","views":[{"id":"workbench","title":"Workbench","slot":""}]}`, "invalid view slot"},
+		{"uppercase-workbench-slot", `{"schema":1,"title":"Bad","module":"main.mjs","views":[{"id":"workbench","title":"Workbench","slot":"Workbench"}]}`, "invalid view slot"},
 		{"unknown-slot", `{"schema":1,"title":"Bad","module":"main.mjs","views":[{"id":"files","title":"Files","slot":"modal"}]}`, "invalid view slot"},
 		{"non-string-slot", `{"schema":1,"title":"Bad","module":"main.mjs","views":[{"id":"files","title":"Files","slot":123}]}`, "invalid manifest JSON or fields"},
 		{"singleton-sidebar", `{"schema":1,"scope":"singleton","title":"Bad","module":"main.mjs","views":[{"id":"files","title":"Files","slot":"sidebar"}]}`, "sidebar views require project scope"},
+		{"singleton-workbench", `{"schema":1,"scope":"singleton","title":"Bad","module":"main.mjs","views":[{"id":"workbench","title":"Workbench","slot":"workbench"}]}`, "workbench views require project scope"},
 		{"unknown-view-field", `{"schema":1,"title":"Bad","module":"main.mjs","views":[{"id":"files","title":"Files","slot":"sidebar","extra":true}]}`, "invalid manifest JSON or fields"},
 	} {
 		t.Run("invalid-"+tc.name, func(t *testing.T) {

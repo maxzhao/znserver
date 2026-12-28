@@ -205,11 +205,11 @@ func readExtension(name, source, root, project string) extension {
 				return invalid("invalid view slot")
 			}
 			slot := m.Views[i].Slot
-			if slot != "tab" && slot != "sidebar" {
+			if slot != "tab" && slot != "sidebar" && slot != "workbench" {
 				return invalid("invalid view slot")
 			}
-			if slot == "sidebar" && effectiveScopeForViews != "project" {
-				return invalid("sidebar views require project scope")
+			if (slot == "sidebar" || slot == "workbench") && effectiveScopeForViews != "project" {
+				return invalid(slot + " views require project scope")
 			}
 		}
 		if rawGV, ok := view["global_vault"]; ok {
