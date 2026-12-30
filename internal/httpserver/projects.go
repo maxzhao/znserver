@@ -432,6 +432,13 @@ func (h *multiProjectHost) openLocked(e *projectEntry) (*projectRuntime, error) 
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{runtimeCtx: ctx, Config: cfg, Vault: v, Watcher: w, Static: h.server.Static, sessions: h.server.sessions, loginLimiter: h.server.loginLimiter, wsRejectLimiter: h.server.wsRejectLimiter, extensions: h.server.extensions, supervisor: h.server.supervisor, host: h, projectID: e.ProjectID, projectSlug: e.Slug, projectRoot: e.ProjectRoot, routeBase: cfg.BasePath + "/p/" + e.Slug}
 	watchLinkIndex(v, w)
+	if w.Active() {
+		w.StartGitWatch(
+			watcher.GitTarget{Path: "code", Root: e.ProjectRoot},
+			watcher.GitTarget{Path: "vault", Root: v.Root()},
+		)
+	}
+	s.bridgeGitEvents(w)
 	s.bundles = startBundleIndex(v, w)
 	inner := chi.NewRouter()
 	inner.Route("/api", func(r chi.Router) {

@@ -99,8 +99,29 @@ func New(v *vault.Vault, w *watcher.Watcher, static fs.FS, cfg config.Config) *S
 		wsRejectLimiter: newAttemptLimiter(1*time.Minute, 20),
 	}
 	watchLinkIndex(v, w)
+	if !cfg.MultiProject && v != nil && w != nil && w.Active() {
+		targets := []watcher.GitTarget{{Path: "vault", Root: v.Root()}}
+		if filepath.Base(v.Root()) == ".maxa" {
+			targets = append(targets, watcher.GitTarget{Path: "code", Root: filepath.Dir(v.Root())})
+		}
+		w.StartGitWatch(targets...)
+	}
+	server.bridgeGitEvents(w)
 	server.bundles = startBundleIndex(v, w)
 	return server
+}
+
+func (s *Server) bridgeGitEvents(w *watcher.Watcher) {
+	if w == nil || !w.Active() {
+		return
+	}
+	gitCh, unsub := w.SubscribeWatch()
+	go func() {
+		defer unsub()
+		for ev := range gitCh {
+			s.watchBus.broadcast(ev)
+		}
+	}()
 }
 
 func (s *Server) currentVault() *vault.Vault {
@@ -135,6 +156,14 @@ func (s *Server) switchVaultRoot(nextPath string) (*vault.Vault, error) {
 	// unavailable; fall back to a no-op watcher in that case. (#179)
 	nextWatcher := watcher.StartOrDisabled(nextVault.Root(), cfg.DisableWatcher)
 	watchLinkIndex(nextVault, nextWatcher)
+	if !cfg.MultiProject && nextWatcher.Active() {
+		targets := []watcher.GitTarget{{Path: "vault", Root: nextVault.Root()}}
+		if filepath.Base(nextVault.Root()) == ".maxa" {
+			targets = append(targets, watcher.GitTarget{Path: "code", Root: filepath.Dir(nextVault.Root())})
+		}
+		nextWatcher.StartGitWatch(targets...)
+	}
+	s.bridgeGitEvents(nextWatcher)
 
 	s.mu.Lock()
 	prevWatcher := s.Watcher

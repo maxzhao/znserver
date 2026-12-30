@@ -28,9 +28,11 @@ type Watcher struct {
 	root   string
 	fs     *fsnotify.Watcher
 	mu     sync.Mutex
-	subs   map[chan vault.ChangeEvent]struct{}
-	closed bool
-	stopCh chan struct{}
+	subs       map[chan vault.ChangeEvent]struct{}
+	watchSubs  map[chan WatchEvent]struct{}
+	gitWatcher *gitWatcher
+	closed     bool
+	stopCh     chan struct{}
 	// dirs tracks the absolute paths we believe are directories, so a
 	// remove/rename event (which can't be os.Stat'd) can still be recognized
 	// as a folder change. Only touched from the single loop goroutine (and
@@ -269,12 +271,21 @@ func (w *Watcher) Close() {
 		return
 	}
 	w.closed = true
+	gw := w.gitWatcher
+	w.gitWatcher = nil
 	close(w.stopCh)
 	for ch := range w.subs {
 		delete(w.subs, ch)
 		close(ch)
 	}
+	for ch := range w.watchSubs {
+		delete(w.watchSubs, ch)
+		close(ch)
+	}
 	w.mu.Unlock()
+	if gw != nil {
+		gw.close()
+	}
 	if w.fs != nil {
 		_ = w.fs.Close()
 	}
