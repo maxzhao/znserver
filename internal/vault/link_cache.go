@@ -47,6 +47,7 @@ type linkFile struct {
 	meta       NoteMeta
 	target     linkTarget
 	refs       []Reference
+	maxaRefs   []maxaURIOccurrence
 }
 
 // InvalidateLinks records API/watcher changes, including writes whose metadata
@@ -238,7 +239,15 @@ func (v *Vault) refreshLinks(previous *linkSnapshot, dirty map[string]bool) (*li
 			file.meta.Version = version
 			file.target = linkTarget{rel, title, file.meta.Aliases}
 			if strings.EqualFold(filepath.Ext(rel), ".md") || isCanvasName(rel) {
-				file.refs = extractReferences(rel, string(body))
+				bodyStr := string(body)
+				file.refs = extractReferences(rel, bodyStr, v.workspaceSlug)
+				if strings.EqualFold(filepath.Ext(rel), ".md") {
+					displayTitle := file.meta.DisplayTitle
+					if displayTitle == "" {
+						displayTitle = file.meta.Title
+					}
+					file.maxaRefs = extractMaxaURIReferences(rel, displayTitle, bodyStr, v.workspaceSlug)
+				}
 			}
 		}
 		next.files[rel] = file
@@ -255,7 +264,7 @@ func (v *Vault) refreshLinks(previous *linkSnapshot, dirty map[string]bool) (*li
 		next.index = previous.index
 		return next, nil
 	}
-	next.index = buildLinkIndex(next.files)
+	next.index = buildLinkIndex(next.files, v.workspaceSlug)
 	return next, nil
 }
 
@@ -281,8 +290,13 @@ func linkNoteFolder(rel string, settings VaultSettings) (NoteFolder, bool) {
 	return FolderInbox, true
 }
 
-func buildLinkIndex(files map[string]*linkFile) *LinkIndex {
-	idx := &LinkIndex{References: []Reference{}, Notes: []NoteMeta{}}
+func buildLinkIndex(files map[string]*linkFile, workspaceSlug string) *LinkIndex {
+	idx := &LinkIndex{
+		References:    []Reference{},
+		Notes:         []NoteMeta{},
+		MaxaURIByKey:  map[string][]MaxaURIReference{},
+		workspaceSlug: workspaceSlug,
+	}
 	notes, assets := []string{}, []string{}
 	for p, f := range files {
 		if f.note {
@@ -312,6 +326,14 @@ func buildLinkIndex(files map[string]*linkFile) *LinkIndex {
 		idx.Notes = append(idx.Notes, f.meta)
 		idx.targets = append(idx.targets, f.target)
 		idx.References = append(idx.References, f.refs...)
+		for _, occ := range f.maxaRefs {
+			for _, key := range occ.keys {
+				idx.MaxaURIByKey[key] = append(idx.MaxaURIByKey[key], occ.ref)
+			}
+		}
+	}
+	for key, refs := range idx.MaxaURIByKey {
+		idx.MaxaURIByKey[key] = sortAndDedupeMaxaURIReferences(refs)
 	}
 	for _, p := range assets {
 		idx.targets = append(idx.targets, files[p].target)
@@ -325,9 +347,10 @@ func buildLinkIndex(files map[string]*linkFile) *LinkIndex {
 		candidates []string
 	}
 	resolved := map[query]answer{}
+	filtered := make([]Reference, 0, len(idx.References))
 	for i := range idx.References {
-		r := &idx.References[i]
-		q := query{r.target, r.Kind == "markdown"}
+		r := idx.References[i]
+		q := query{r.target, isExactPathKind(r.Kind)}
 		a, ok := resolved[q]
 		if !ok {
 			a.path, a.candidates = idx.resolve(q.target, q.markdown)
@@ -343,7 +366,14 @@ func buildLinkIndex(files map[string]*linkFile) *LinkIndex {
 		} else if len(a.candidates) > 1 {
 			r.Status = "ambiguous"
 		}
+		// Keep missing maxa-pipeline links out of outgoing/backlinks/unresolved
+		// so they never pollute missing-note lists.
+		if r.Kind == "maxa-pipeline" && r.Status != "resolved" {
+			continue
+		}
+		filtered = append(filtered, r)
 	}
+	idx.References = filtered
 	idx.prepareQueries()
 	idx.assets = buildLinkAssets(files, idx)
 	return idx

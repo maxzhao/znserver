@@ -2,6 +2,7 @@ package vault
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -9,6 +10,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 type Reference struct {
@@ -23,25 +26,680 @@ type Reference struct {
 	Candidates []string `json:"candidates"`
 	start, end int
 	target     string
+	maxaPrefix string
+	maxaSuffix string
 }
 
 type linkTarget struct {
 	path, title string
 	aliases     []string
 }
+// ErrInvalidMaxaURI reports a missing, malformed, or unsupported maxa:// URI
+// passed to cross-plane reverse lookup APIs.
+var ErrInvalidMaxaURI = errors.New("invalid maxa URI")
+
+// MaxaURIReference describes one Markdown note occurrence of a maxa:// URI
+// indexed by normalized entity key for cross-plane reverse lookups.
+type MaxaURIReference struct {
+	Source  string `json:"source"`
+	Title   string `json:"title"`
+	Line    int    `json:"line"`
+	Raw     string `json:"raw"`
+	Context string `json:"context"`
+}
+
+type maxaURIOccurrence struct {
+	ref  MaxaURIReference
+	keys []string
+}
+
+// MaxaURIByURIResult is the JSON payload returned by GET /api/maxa/links/by-uri.
+type MaxaURIByURIResult struct {
+	URI        string             `json:"uri"`
+	Canonical  string             `json:"canonical"`
+	Count      int                `json:"count"`
+	References []MaxaURIReference `json:"references"`
+}
+
 type LinkIndex struct {
-	References []Reference
-	targets    []linkTarget
-	Notes      []NoteMeta
-	assets     []AssetMeta
-	outgoing   map[string][]Reference
-	backlinks  map[string][]Reference
-	unresolved []Reference
-	orphans    []map[string]string
+	References    []Reference
+	targets       []linkTarget
+	Notes         []NoteMeta
+	assets        []AssetMeta
+	outgoing      map[string][]Reference
+	backlinks     map[string][]Reference
+	unresolved    []Reference
+	orphans       []map[string]string
+	MaxaURIByKey  map[string][]MaxaURIReference
+	workspaceSlug string
 }
 
 var wikiReferenceRE = regexp.MustCompile(`!?\[\[([^\]\n]+)\]\]`)
 var markdownReferenceRE = regexp.MustCompile(`!?\[[^\]\n]*\]\(\s*(<[^>\n]*>|(?:\\.|[^\\()\s]|\([^()]*\))+)(?:\s+"[^"\n]*"|\s+'[^'\n]*')?\s*\)`)
+var pipelineSlugRE = regexp.MustCompile(`^[a-z0-9-]+$`)
+var workspaceSlugRE = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+var extSegmentRE = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+var commitSHARE = regexp.MustCompile(`^[0-9a-fA-F]{4,64}$`)
+
+const (
+	maxMaxaURILen       = 8192
+	maxMaxaQueryLen     = 2048
+	maxMaxaContextRunes = 200
+)
+
+var vaultSensitiveLinkDirs = map[string]bool{
+	".git":    true,
+	"history": true,
+	"tmp":     true,
+	"upload":  true,
+	"trash":   true,
+}
+
+func isExactPathKind(kind string) bool {
+	return kind == "markdown" || kind == "maxa-note" || kind == "maxa-pipeline"
+}
+
+func hasControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func hasControlOrSpace(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func decodeMaxaSegment(seg string) (string, bool) {
+	decoded, err := url.PathUnescape(seg)
+	if err != nil || decoded == "" || decoded == "." || decoded == ".." || strings.ContainsAny(decoded, `/\`) || hasControlChar(decoded) {
+		return "", false
+	}
+	return decoded, true
+}
+
+func decodeMaxaPathSegments(segments []string) (string, bool) {
+	if len(segments) == 0 {
+		return "", false
+	}
+	decoded := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		dec, ok := decodeMaxaSegment(seg)
+		if !ok {
+			return "", false
+		}
+		decoded = append(decoded, dec)
+	}
+	return strings.Join(decoded, "/"), true
+}
+
+func encodeMaxaSegment(seg string) string {
+	return (&url.URL{Path: seg}).EscapedPath()
+}
+
+func hasDotGitSegment(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".git" {
+			return true
+		}
+	}
+	return false
+}
+
+func isForbiddenMaxaVaultPath(p string) bool {
+	if p == "" || hasControlChar(p) {
+		return true
+	}
+	normalized := strings.TrimPrefix(p, ".maxa/")
+	if normalized == "" {
+		return true
+	}
+	first := strings.SplitN(normalized, "/", 2)[0]
+	return vaultSensitiveLinkDirs[first]
+}
+
+func isForbiddenMaxaAppDir(p string) bool {
+	if p == "" || hasControlChar(p) || hasDotGitSegment(p) {
+		return true
+	}
+	if p == ".maxa" {
+		return true
+	}
+	if strings.HasPrefix(p, ".maxa/") {
+		sub := strings.TrimPrefix(p, ".maxa/")
+		if sub == "" {
+			return true
+		}
+		first := strings.SplitN(sub, "/", 2)[0]
+		return vaultSensitiveLinkDirs[first]
+	}
+	return false
+}
+
+type normalizedMaxaURI struct {
+	canonical string
+	extraKeys []string
+	queryKeys []string
+}
+
+func parseMaxaQueryParams(rawQuery string, hasQuery bool) (url.Values, bool) {
+	if !hasQuery {
+		return url.Values{}, true
+	}
+	rawQ := rawQuery[1:]
+	if len(rawQ) > maxMaxaQueryLen || hasControlChar(rawQ) {
+		return nil, false
+	}
+	params, err := url.ParseQuery(rawQ)
+	if err != nil {
+		return nil, false
+	}
+	for k, vals := range params {
+		if hasControlChar(k) {
+			return nil, false
+		}
+		for _, v := range vals {
+			if hasControlChar(v) {
+				return nil, false
+			}
+		}
+	}
+	return params, true
+}
+
+// normalizeMaxaURI maps a valid maxa:// URI to its canonical inverted-index key,
+// optional secondary index keys (e.g. git/diff commit refs), and query lookup
+// keys (e.g. merging untagged task references when querying a tagged task).
+func normalizeMaxaURI(raw, workspaceSlug string) (normalizedMaxaURI, bool) {
+	if raw == "" || len(raw) > maxMaxaURILen || hasControlOrSpace(raw) {
+		return normalizedMaxaURI{}, false
+	}
+	if !strings.HasPrefix(strings.ToLower(raw), "maxa://") {
+		return normalizedMaxaURI{}, false
+	}
+	rest := raw[7:]
+	beforeFrag, _ := splitAnchor(rest)
+	routePart, rawQuery, hasQuery := beforeFrag, "", false
+	if i := strings.IndexByte(beforeFrag, '?'); i >= 0 {
+		routePart = beforeFrag[:i]
+		rawQuery = beforeFrag[i:]
+		hasQuery = true
+	}
+	if routePart == "" || strings.ContainsRune(routePart, '\\') {
+		return normalizedMaxaURI{}, false
+	}
+	params, ok := parseMaxaQueryParams(rawQuery, hasQuery)
+	if !ok {
+		return normalizedMaxaURI{}, false
+	}
+
+	segments := strings.Split(routePart, "/")
+	for i := 0; i < len(segments); i++ {
+		if segments[i] == "" {
+			// Allow trailing slash(es) only for maxa://app/<rel_dir>/.
+			onlyTrailing := true
+			for j := i; j < len(segments); j++ {
+				if segments[j] != "" {
+					onlyTrailing = false
+					break
+				}
+			}
+			if !onlyTrailing {
+				return normalizedMaxaURI{}, false
+			}
+			segments = segments[:i]
+			break
+		}
+	}
+	trailingStripped := strings.HasSuffix(routePart, "/")
+	if len(segments) == 0 {
+		return normalizedMaxaURI{}, false
+	}
+
+	scopePrefix := ""
+	idx := 0
+	switch segments[0] {
+	case "p":
+		if len(segments) < 3 {
+			return normalizedMaxaURI{}, false
+		}
+		slug, ok := decodeMaxaSegment(segments[1])
+		if !ok || !workspaceSlugRE.MatchString(slug) || slug == "global" {
+			return normalizedMaxaURI{}, false
+		}
+		if workspaceSlug == "" || workspaceSlug == "global" || slug != workspaceSlug {
+			scopePrefix = "p/" + slug + "/"
+		}
+		idx = 2
+	case "global":
+		if workspaceSlug != "global" {
+			scopePrefix = "global/"
+		}
+		idx = 1
+	}
+	if idx >= len(segments) {
+		return normalizedMaxaURI{}, false
+	}
+	kind := segments[idx]
+	if trailingStripped && kind != "app" {
+		return normalizedMaxaURI{}, false
+	}
+
+	switch kind {
+	case "file":
+		cleanPath, ok := decodeMaxaPathSegments(segments[idx+1:])
+		if !ok || hasDotGitSegment(cleanPath) {
+			return normalizedMaxaURI{}, false
+		}
+		canon := "maxa://" + scopePrefix + "file/" + encodeMaxaSegment(cleanPath)
+		return normalizedMaxaURI{canonical: canon, queryKeys: []string{canon}}, true
+
+	case "git":
+		if len(segments) < idx+3 {
+			return normalizedMaxaURI{}, false
+		}
+		planeSuffix := ""
+		if params.Has("plane") {
+			vals := params["plane"]
+			if len(vals) != 1 || (vals[0] != "code" && vals[0] != "vault") {
+				return normalizedMaxaURI{}, false
+			}
+			if vals[0] == "vault" {
+				planeSuffix = "?plane=vault"
+			}
+		}
+		switch segments[idx+1] {
+		case "commit":
+			if len(segments) != idx+3 {
+				return normalizedMaxaURI{}, false
+			}
+			sha, ok := decodeMaxaSegment(segments[idx+2])
+			if !ok || !commitSHARE.MatchString(sha) {
+				return normalizedMaxaURI{}, false
+			}
+			canon := "maxa://" + scopePrefix + "git/commit/" + strings.ToLower(sha) + planeSuffix
+			return normalizedMaxaURI{canonical: canon, queryKeys: []string{canon}}, true
+		case "diff":
+			cleanPath, ok := decodeMaxaPathSegments(segments[idx+2:])
+			if !ok || hasDotGitSegment(cleanPath) {
+				return normalizedMaxaURI{}, false
+			}
+			canon := "maxa://" + scopePrefix + "git/diff/" + encodeMaxaSegment(cleanPath) + planeSuffix
+			var extra []string
+			if strings.TrimSpace(params.Get("scope")) == "commit" {
+				ref := strings.TrimSpace(params.Get("ref"))
+				if commitSHARE.MatchString(ref) {
+					extra = append(extra, "maxa://"+scopePrefix+"git/commit/"+strings.ToLower(ref)+planeSuffix)
+				}
+			}
+			return normalizedMaxaURI{canonical: canon, extraKeys: extra, queryKeys: []string{canon}}, true
+		default:
+			return normalizedMaxaURI{}, false
+		}
+
+	case "task":
+		if len(segments) != idx+2 {
+			return normalizedMaxaURI{}, false
+		}
+		taskID, ok := decodeMaxaSegment(segments[idx+1])
+		if !ok {
+			return normalizedMaxaURI{}, false
+		}
+		base := "maxa://" + scopePrefix + "task/" + encodeMaxaSegment(taskID)
+		if params.Has("tag") {
+			if len(params["tag"]) > 1 {
+				return normalizedMaxaURI{}, false
+			}
+			if tag := strings.TrimSpace(params.Get("tag")); tag != "" {
+				canon := base + "?tag=" + url.QueryEscape(tag)
+				return normalizedMaxaURI{canonical: canon, queryKeys: []string{canon, base}}, true
+			}
+		}
+		return normalizedMaxaURI{canonical: base, queryKeys: []string{base}}, true
+
+	case "pipeline":
+		if len(segments) != idx+2 {
+			return normalizedMaxaURI{}, false
+		}
+		slug, ok := decodeMaxaSegment(segments[idx+1])
+		if !ok || !pipelineSlugRE.MatchString(slug) {
+			return normalizedMaxaURI{}, false
+		}
+		canon := "maxa://" + scopePrefix + "pipeline/" + slug
+		return normalizedMaxaURI{canonical: canon, queryKeys: []string{canon}}, true
+
+	case "cron":
+		if len(segments) != idx+2 {
+			return normalizedMaxaURI{}, false
+		}
+		jobID, ok := decodeMaxaSegment(segments[idx+1])
+		if !ok {
+			return normalizedMaxaURI{}, false
+		}
+		canon := "maxa://" + scopePrefix + "cron/" + encodeMaxaSegment(jobID)
+		return normalizedMaxaURI{canonical: canon, queryKeys: []string{canon}}, true
+
+	case "app":
+		cleanDir, ok := decodeMaxaPathSegments(segments[idx+1:])
+		if !ok || isForbiddenMaxaAppDir(cleanDir) {
+			return normalizedMaxaURI{}, false
+		}
+		canon := "maxa://" + scopePrefix + "app/" + encodeMaxaSegment(cleanDir)
+		return normalizedMaxaURI{canonical: canon, queryKeys: []string{canon}}, true
+
+	case "chat":
+		if len(segments) != idx+2 {
+			return normalizedMaxaURI{}, false
+		}
+		sessionKey, ok := decodeMaxaSegment(segments[idx+1])
+		if !ok {
+			return normalizedMaxaURI{}, false
+		}
+		canon := "maxa://" + scopePrefix + "chat/" + encodeMaxaSegment(sessionKey)
+		return normalizedMaxaURI{canonical: canon, queryKeys: []string{canon}}, true
+
+	case "ext":
+		if len(segments) != idx+3 {
+			return normalizedMaxaURI{}, false
+		}
+		rawExt := segments[idx+1]
+		isGlobal := strings.HasPrefix(rawExt, "global:")
+		name := strings.TrimPrefix(rawExt, "global:")
+		view := segments[idx+2]
+		if len(name) == 0 || len(view) == 0 || len(name) > 64 || len(view) > 64 {
+			return normalizedMaxaURI{}, false
+		}
+		if !extSegmentRE.MatchString(name) || !extSegmentRE.MatchString(view) {
+			return normalizedMaxaURI{}, false
+		}
+		if name == "zenbundle" && view == "packages" {
+			view = "apps"
+		}
+		extSeg := name
+		if isGlobal {
+			extSeg = "global:" + name
+		}
+		base := "maxa://" + scopePrefix + "ext/" + extSeg + "/" + view
+		if params.Has("item") {
+			if len(params["item"]) > 1 {
+				return normalizedMaxaURI{}, false
+			}
+			if item := strings.TrimSpace(params.Get("item")); item != "" {
+				canon := base + "?item=" + url.QueryEscape(item)
+				return normalizedMaxaURI{canonical: canon, queryKeys: []string{canon}}, true
+			}
+		}
+		return normalizedMaxaURI{canonical: base, queryKeys: []string{base}}, true
+
+	case "note":
+		cleanPath, ok := decodeMaxaPathSegments(segments[idx+1:])
+		if !ok || isForbiddenMaxaVaultPath(cleanPath) {
+			return normalizedMaxaURI{}, false
+		}
+		canon := "maxa://" + scopePrefix + "note/" + encodeMaxaSegment(cleanPath)
+		return normalizedMaxaURI{canonical: canon, queryKeys: []string{canon}}, true
+
+	default:
+		return normalizedMaxaURI{}, false
+	}
+}
+
+func extractLineContext(body string, offset int) string {
+	lineStart := strings.LastIndexByte(body[:offset], '\n') + 1
+	lineEnd := len(body)
+	if i := strings.IndexByte(body[offset:], '\n'); i >= 0 {
+		lineEnd = offset + i
+	}
+	lineText := strings.TrimSpace(strings.TrimSuffix(body[lineStart:lineEnd], "\r"))
+	if utf8.RuneCountInString(lineText) <= maxMaxaContextRunes {
+		return lineText
+	}
+	runes := []rune(lineText)
+	return string(runes[:maxMaxaContextRunes-1]) + "…"
+}
+
+// extractMaxaURIReferences collects all valid maxa:// links outside frontmatter,
+// fenced code blocks, inline code, and wikilinks for the cross-plane inverted index.
+func extractMaxaURIReferences(source, title, body, workspaceSlug string) []maxaURIOccurrence {
+	if !strings.Contains(strings.ToLower(body), "maxa://") {
+		return nil
+	}
+	masked := maskCode(body)
+	occupied := [][2]int{}
+	for _, m := range wikiReferenceRE.FindAllStringSubmatchIndex(masked, -1) {
+		occupied = append(occupied, [2]int{m[0], m[1]})
+	}
+	var out []maxaURIOccurrence
+	for _, m := range markdownReferenceRE.FindAllStringSubmatchIndex(masked, -1) {
+		skip := false
+		for _, r := range occupied {
+			if m[0] >= r[0] && m[0] < r[1] {
+				skip = true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
+		a, z := m[2], m[3]
+		if body[a] == '<' {
+			a++
+			z--
+		}
+		raw := body[a:z]
+		norm, ok := normalizeMaxaURI(raw, workspaceSlug)
+		if !ok {
+			continue
+		}
+		keys := make([]string, 0, 1+len(norm.extraKeys))
+		keys = append(keys, norm.canonical)
+		for _, ek := range norm.extraKeys {
+			if ek != norm.canonical {
+				keys = append(keys, ek)
+			}
+		}
+		line := strings.Count(body[:m[0]], "\n") + 1
+		out = append(out, maxaURIOccurrence{
+			ref: MaxaURIReference{
+				Source:  source,
+				Title:   title,
+				Line:    line,
+				Raw:     raw,
+				Context: extractLineContext(body, m[0]),
+			},
+			keys: keys,
+		})
+	}
+	return out
+}
+
+func sortAndDedupeMaxaURIReferences(refs []MaxaURIReference) []MaxaURIReference {
+	if len(refs) == 0 {
+		return []MaxaURIReference{}
+	}
+	sorted := make([]MaxaURIReference, len(refs))
+	copy(sorted, refs)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].Source != sorted[j].Source {
+			return sorted[i].Source < sorted[j].Source
+		}
+		if sorted[i].Line != sorted[j].Line {
+			return sorted[i].Line < sorted[j].Line
+		}
+		return sorted[i].Raw < sorted[j].Raw
+	})
+	type dedupeKey struct {
+		source string
+		line   int
+		raw    string
+	}
+	seen := make(map[dedupeKey]struct{}, len(sorted))
+	out := make([]MaxaURIReference, 0, len(sorted))
+	for _, r := range sorted {
+		k := dedupeKey{source: r.Source, line: r.Line, raw: r.Raw}
+		if _, exists := seen[k]; exists {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, r)
+	}
+	return out
+}
+
+// ReferencesByURI looks up all Markdown note references matching rawURI in the
+// normalized inverted index without touching the note-graph collections.
+func (idx *LinkIndex) ReferencesByURI(rawURI string) (MaxaURIByURIResult, error) {
+	norm, ok := normalizeMaxaURI(rawURI, idx.workspaceSlug)
+	if !ok {
+		return MaxaURIByURIResult{}, fmt.Errorf("%w: %q", ErrInvalidMaxaURI, rawURI)
+	}
+	var merged []MaxaURIReference
+	for _, key := range norm.queryKeys {
+		merged = append(merged, idx.MaxaURIByKey[key]...)
+	}
+	refs := sortAndDedupeMaxaURIReferences(merged)
+	return MaxaURIByURIResult{
+		URI:        rawURI,
+		Canonical:  norm.canonical,
+		Count:      len(refs),
+		References: refs,
+	}, nil
+}
+
+// parseMaxaReference recognizes same-Vault maxa://note and maxa://pipeline
+// references (unscoped or scoped to workspaceSlug). Cross-project and non-note
+// URIs return ok=false so they never pollute the single-Vault link index.
+func parseMaxaReference(source, raw, workspaceSlug string, line, start, end int) (Reference, bool) {
+	if len(raw) > maxMaxaURILen || !strings.HasPrefix(strings.ToLower(raw), "maxa://") {
+		return Reference{}, false
+	}
+	scheme := raw[:7]
+	rest := raw[7:]
+	beforeFrag, rawAnchor := splitAnchor(rest)
+	routePart, rawQuery, hasQuery := beforeFrag, "", false
+	if i := strings.IndexByte(beforeFrag, '?'); i >= 0 {
+		routePart = beforeFrag[:i]
+		rawQuery = beforeFrag[i:]
+		hasQuery = true
+	}
+	if routePart == "" || strings.ContainsRune(routePart, '\\') {
+		return Reference{}, false
+	}
+	segments := strings.Split(routePart, "/")
+	for _, seg := range segments {
+		if seg == "" {
+			return Reference{}, false
+		}
+	}
+	idx := 0
+	switch segments[0] {
+	case "p":
+		if len(segments) < 3 {
+			return Reference{}, false
+		}
+		slug, ok := decodeMaxaSegment(segments[1])
+		if !ok || workspaceSlug == "" || workspaceSlug == "global" || slug != workspaceSlug {
+			return Reference{}, false
+		}
+		idx = 2
+	case "global":
+		if workspaceSlug != "global" {
+			return Reference{}, false
+		}
+		idx = 1
+	}
+	if idx >= len(segments) {
+		return Reference{}, false
+	}
+	kind := segments[idx]
+	lineNum := line
+	switch kind {
+	case "note":
+		if len(segments) <= idx+1 || hasQuery {
+			return Reference{}, false
+		}
+		decodedSegs := make([]string, 0, len(segments)-idx-1)
+		for _, seg := range segments[idx+1:] {
+			dec, ok := decodeMaxaSegment(seg)
+			if !ok {
+				return Reference{}, false
+			}
+			decodedSegs = append(decodedSegs, dec)
+		}
+		target := strings.Join(decodedSegs, "/")
+		if isForbiddenMaxaVaultPath(target) {
+			return Reference{}, false
+		}
+		anchor := ""
+		if rawAnchor != "" {
+			decFrag, err := url.PathUnescape(rawAnchor[1:])
+			if err != nil || hasControlChar(decFrag) {
+				return Reference{}, false
+			}
+			if trimmed := strings.TrimSpace(decFrag); trimmed != "" {
+				anchor = "#" + trimmed
+			}
+		}
+		prefix := scheme + strings.Join(segments[:idx+1], "/") + "/"
+		return Reference{
+			Source:     source,
+			Line:       &lineNum,
+			Kind:       "maxa-note",
+			Raw:        raw,
+			Anchor:     anchor,
+			target:     target,
+			start:      start,
+			end:        end,
+			maxaPrefix: prefix,
+			maxaSuffix: rawAnchor,
+		}, true
+	case "pipeline":
+		if len(segments) != idx+2 || rawAnchor != "" {
+			return Reference{}, false
+		}
+		slug, ok := decodeMaxaSegment(segments[idx+1])
+		if !ok || !pipelineSlugRE.MatchString(slug) {
+			return Reference{}, false
+		}
+		if hasQuery {
+			rawQ := rawQuery[1:]
+			if len(rawQ) > maxMaxaQueryLen || hasControlChar(rawQ) {
+				return Reference{}, false
+			}
+			params, err := url.ParseQuery(rawQ)
+			if err != nil {
+				return Reference{}, false
+			}
+			for k, vals := range params {
+				if (k != "phase" && k != "tab") || len(vals) > 1 || hasControlChar(k) || (len(vals) == 1 && hasControlChar(vals[0])) {
+					return Reference{}, false
+				}
+			}
+		}
+		prefix := scheme + strings.Join(segments[:idx+1], "/") + "/"
+		return Reference{
+			Source:     source,
+			Line:       &lineNum,
+			Kind:       "maxa-pipeline",
+			Raw:        raw,
+			Anchor:     "",
+			target:     "pipelines/" + slug + ".md",
+			start:      start,
+			end:        end,
+			maxaPrefix: prefix,
+			maxaSuffix: rawQuery,
+		}, true
+	default:
+		return Reference{}, false
+	}
+}
 
 // maskCode preserves byte positions and newlines while removing frontmatter,
 // fenced code and matching inline backtick runs from the reference scanner.
@@ -123,7 +781,7 @@ func splitAnchor(raw string) (string, string) {
 	return raw, ""
 }
 
-func extractReferences(source, body string) []Reference {
+func extractReferences(source, body, workspaceSlug string) []Reference {
 	out := []Reference{}
 	if isCanvasName(source) {
 		var c struct {
@@ -182,6 +840,13 @@ func extractReferences(source, body string) []Reference {
 			z--
 		}
 		raw := body[a:z]
+		line := strings.Count(body[:m[0]], "\n") + 1
+		if strings.HasPrefix(strings.ToLower(raw), "maxa://") {
+			if ref, ok := parseMaxaReference(source, raw, workspaceSlug, line, a, z); ok {
+				out = append(out, ref)
+			}
+			continue
+		}
 		decoded, err := url.PathUnescape(raw)
 		if err != nil {
 			continue
@@ -202,7 +867,6 @@ func extractReferences(source, body string) []Reference {
 		if target == ".." || strings.HasPrefix(target, "../") {
 			continue
 		}
-		line := strings.Count(body[:m[0]], "\n") + 1
 		out = append(out, Reference{Source: source, Line: &line, Kind: "markdown", Raw: raw, Anchor: anchor, target: target, start: a, end: z})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].start < out[j].start })
@@ -346,9 +1010,9 @@ func (v *Vault) rewriteReferences(before *LinkIndex, old, next string) ([]string
 			failed = append(failed, source)
 			continue
 		}
-		refs = extractReferences(note.Path, content.Body)
+		refs = extractReferences(note.Path, content.Body, v.workspaceSlug)
 		for i := range refs {
-			resolved, candidates := before.resolve(refs[i].target, refs[i].Kind == "markdown")
+			resolved, candidates := before.resolve(refs[i].target, isExactPathKind(refs[i].Kind))
 			refs[i].Candidates = candidates
 			if resolved != "" {
 				refs[i].Path = &resolved
@@ -362,6 +1026,20 @@ func (v *Vault) rewriteReferences(before *LinkIndex, old, next string) ([]string
 			}
 			dest := mappedPath(*r.Path, old, next)
 			if dest == *r.Path && (source == note.Path || r.Kind != "markdown") {
+				continue
+			}
+			if r.Kind == "maxa-note" {
+				encoded := (&url.URL{Path: dest}).EscapedPath()
+				edits = append(edits, replacement{r.start, r.end, r.maxaPrefix + encoded + r.maxaSuffix})
+				continue
+			}
+			if r.Kind == "maxa-pipeline" {
+				if strings.HasPrefix(dest, "pipelines/") && strings.HasSuffix(dest, ".md") {
+					newSlug := strings.TrimSuffix(strings.TrimPrefix(dest, "pipelines/"), ".md")
+					if pipelineSlugRE.MatchString(newSlug) {
+						edits = append(edits, replacement{r.start, r.end, r.maxaPrefix + newSlug + r.maxaSuffix})
+					}
+				}
 				continue
 			}
 			rawTarget, _ := splitAnchor(r.Raw)

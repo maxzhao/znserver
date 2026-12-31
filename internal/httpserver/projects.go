@@ -115,6 +115,7 @@ func openOptionalGlobalVault(cfg config.Config) (*vault.Vault, *watcher.Watcher,
 		FileMode:      cfg.VaultFileMode,
 		DirMode:       cfg.VaultDirMode,
 		MaxAssetBytes: cfg.MaxAssetBytes,
+		WorkspaceSlug: "global",
 	})
 	if err != nil {
 		return nil, nil, errors.New("global vault could not be opened")
@@ -419,7 +420,12 @@ func (h *multiProjectHost) openLocked(e *projectEntry) (*projectRuntime, error) 
 	}
 	cfg := h.server.currentConfig()
 	cfg.VaultPath = filepath.Join(e.ProjectRoot, ".maxa")
-	v, err := vault.OpenExisting(cfg.VaultPath, vault.Options{FileMode: cfg.VaultFileMode, DirMode: cfg.VaultDirMode, MaxAssetBytes: cfg.MaxAssetBytes})
+	v, err := vault.OpenExisting(cfg.VaultPath, vault.Options{
+		FileMode:      cfg.VaultFileMode,
+		DirMode:       cfg.VaultDirMode,
+		MaxAssetBytes: cfg.MaxAssetBytes,
+		WorkspaceSlug: e.Slug,
+	})
 	if err != nil {
 		return nil, errors.New("project Vault could not be opened")
 	}

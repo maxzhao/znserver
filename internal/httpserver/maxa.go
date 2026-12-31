@@ -49,6 +49,25 @@ func (s *Server) linksUnresolved(w http.ResponseWriter, r *http.Request) {
 func (s *Server) linksOrphans(w http.ResponseWriter, r *http.Request) {
 	s.linkResponse(w, r, "orphans")
 }
+func (s *Server) linksByURI(w http.ResponseWriter, r *http.Request) {
+	rawURI := r.URL.Query().Get("uri")
+	if rawURI == "" {
+		http.Error(w, "missing required query parameter: uri", http.StatusBadRequest)
+		return
+	}
+	v := s.currentVault()
+	idx, err := v.Links()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := idx.ReferencesByURI(rawURI)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
 
 func (s *Server) pendingComments(w http.ResponseWriter, r *http.Request) {
 	wait := r.URL.Query().Get("wait") == "true"

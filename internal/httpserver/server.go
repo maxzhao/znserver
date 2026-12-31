@@ -273,6 +273,8 @@ func (s *Server) registerVaultRoutes(r chi.Router) {
 	r.Get("/links/backlinks", s.linksBacklinks)
 	r.Get("/links/unresolved", s.linksUnresolved)
 	r.Get("/links/orphans", s.linksOrphans)
+	r.Get("/links/by-uri", s.linksByURI)
+	r.Get("/maxa/links/by-uri", s.linksByURI)
 	r.Get("/comments/pending", s.pendingComments)
 	r.Post("/comments/mutate", s.mutateComment)
 	r.Get("/translate/status", s.translationCacheStatus)
@@ -411,7 +413,7 @@ func writeError(w http.ResponseWriter, err error) {
 		writeJSON(w, 500, map[string]any{"code": "REWRITE_FAILED", "unrewrittenFiles": rewrite.Files, "changedFiles": rewrite.Changed})
 		return
 	}
-	if errors.Is(err, vault.ErrInvalidPrefix) || errors.Is(err, vault.ErrInvalidCommentMutation) || errors.Is(err, vault.ErrInvalidAssetQuery) {
+	if errors.Is(err, vault.ErrInvalidPrefix) || errors.Is(err, vault.ErrInvalidCommentMutation) || errors.Is(err, vault.ErrInvalidAssetQuery) || errors.Is(err, vault.ErrInvalidMaxaURI) {
 		http.Error(w, err.Error(), 400)
 		return
 	}

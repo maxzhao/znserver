@@ -217,6 +217,7 @@ func hiddenPrimaryRootNames(settings VaultSettings) map[string]struct{} {
 // ops do a short RW-lock dance around mutating operations.
 type Vault struct {
 	root          string
+	workspaceSlug string
 	fileMode      fs.FileMode
 	dirMode       fs.FileMode
 	maxAssetBytes int64
@@ -263,6 +264,7 @@ type Options struct {
 	FileMode      fs.FileMode
 	DirMode       fs.FileMode
 	MaxAssetBytes int64
+	WorkspaceSlug string
 }
 
 type textSearchFile struct {
@@ -349,6 +351,7 @@ func New(root string, opts Options) (*Vault, error) {
 	}
 	v := &Vault{
 		root:          abs,
+		workspaceSlug: strings.TrimSpace(opts.WorkspaceSlug),
 		fileMode:      opts.FileMode,
 		dirMode:       opts.DirMode,
 		maxAssetBytes: opts.MaxAssetBytes,
@@ -380,7 +383,14 @@ func OpenExisting(root string, opts Options) (*Vault, error) {
 	if opts.MaxAssetBytes <= 0 {
 		opts.MaxAssetBytes = 50 << 20
 	}
-	return &Vault{root: root, fileMode: opts.FileMode, dirMode: opts.DirMode, maxAssetBytes: opts.MaxAssetBytes, metaCache: map[string]noteMetaCacheEntry{}}, nil
+	return &Vault{
+		root:          root,
+		workspaceSlug: strings.TrimSpace(opts.WorkspaceSlug),
+		fileMode:      opts.FileMode,
+		dirMode:       opts.DirMode,
+		maxAssetBytes: opts.MaxAssetBytes,
+		metaCache:     map[string]noteMetaCacheEntry{},
+	}, nil
 }
 
 func (v *Vault) Root() string {
