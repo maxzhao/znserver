@@ -402,3 +402,117 @@ func TestMultiProjectGlobalVaultHotReloadRevokesServiceSlot(t *testing.T) {
 		t.Fatal("global_vault slot was not revoked after extension removal")
 	}
 }
+
+func TestMultiProjectGlobalVaultCreateItemsFiltering(t *testing.T) {
+	globalRoot := t.TempDir()
+	gv, err := vault.New(globalRoot, vault.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gv.Close()
+
+	extRoot := t.TempDir()
+	extWrite(t, filepath.Join(extRoot, "proj-admin/web/extension.json"), `{
+		"schema": 1,
+		"scope": "project",
+		"global_vault": true,
+		"title": "Project Admin",
+		"module": "main.mjs",
+		"views": [
+			{"id": "overview", "title": "Overview"},
+			{"id": "files", "title": "Files", "global_vault": false}
+		],
+		"create_items": [
+			{"id": "new-overview", "title": "Overview Entry", "workspaces": ["global", "project"], "action": {"kind": "open_view", "view": "overview", "query": {"create": "1"}}},
+			{"id": "new-file", "title": "Code File", "workspaces": ["project"], "action": {"kind": "open_view", "view": "files", "query": {"create": "file"}}},
+			{"id": "global-draft", "title": "Global Draft", "workspaces": ["global"], "action": {"kind": "chat_draft", "prompt": "Draft in global"}}
+		]
+	}`)
+	extWrite(t, filepath.Join(extRoot, "proj-admin/web/main.mjs"), "export default 'ok'")
+	extWrite(t, filepath.Join(extRoot, "bad-gv-create/web/extension.json"), `{
+		"schema": 1,
+		"scope": "project",
+		"global_vault": true,
+		"title": "Bad GV Create",
+		"module": "main.mjs",
+		"views": [{"id": "files", "title": "Files", "global_vault": false}],
+		"create_items": [
+			{"id": "illegal", "title": "Illegal", "workspaces": ["global", "project"], "action": {"kind": "open_view", "view": "files"}}
+		]
+	}`)
+	extWrite(t, filepath.Join(extRoot, "bad-gv-create/web/main.mjs"), "export default 'bad'")
+
+	alphaRoot := t.TempDir()
+	alphaVault, err := vault.New(filepath.Join(alphaRoot, ".maxa"), vault.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(alphaVault.Close)
+	extAppliedPolicy(t, alphaRoot)
+
+	reg := &ProjectRegistry{
+		Schema:   1,
+		Projects: []RegisteredProject{{ProjectID: "alpha", Slug: "alpha", Name: "Alpha", ProjectRoot: alphaRoot, Enabled: true}},
+	}
+	regPath := filepath.Join(t.TempDir(), "projects.json")
+	saveTestRegistry(t, regPath, reg)
+
+	t.Setenv("ZENNOTES_GLOBAL_VAULT_PATH", globalRoot)
+	static := fstest.MapFS{"index.html": {Data: []byte("<html><head></head><body>shell</body></html>")}}
+	s, err := NewMultiProject(static, config.Config{
+		MultiProject:          true,
+		ProjectsFile:          regPath,
+		GlobalVaultPath:       globalRoot,
+		ExtensionsGlobalRoots: []string{extRoot},
+		AuthToken:             "host-test-token",
+		Bind:                  "127.0.0.1:7878",
+		DisableWatcher:        true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Router())
+	t.Cleanup(func() { s.Close(); ts.Close() })
+
+	globalRaw := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/api/ext", "", true), 200)
+	var globalResp struct {
+		Extensions []extension `json:"extensions"`
+	}
+	if err := json.Unmarshal([]byte(globalRaw), &globalResp); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]extension{}
+	for _, e := range globalResp.Extensions {
+		byName[e.Name] = e
+	}
+	pa := byName["proj-admin"]
+	if pa.Error != nil {
+		t.Fatalf("unexpected proj-admin error: %+v", pa)
+	}
+	if len(pa.CreateItems) != 2 || pa.CreateItems[0].ID != "new-overview" || pa.CreateItems[1].ID != "global-draft" {
+		t.Fatalf("expected global /api/ext to keep only global create_items, got %+v", pa.CreateItems)
+	}
+	if bad := byName["bad-gv-create"]; bad.Error == nil || !strings.Contains(*bad.Error, "global_vault=false") {
+		t.Fatalf("expected bad-gv-create error on global_vault=false target, got %+v", bad)
+	}
+
+	projRaw := expectMultiStatus(t, multiRequest(t, http.DefaultClient, "GET", ts.URL+"/p/alpha/api/ext", "", true), 200)
+	var projResp struct {
+		Extensions []extension `json:"extensions"`
+	}
+	if err := json.Unmarshal([]byte(projRaw), &projResp); err != nil {
+		t.Fatal(err)
+	}
+	foundProj := false
+	for _, e := range projResp.Extensions {
+		if e.Name == "proj-admin" {
+			foundProj = true
+			if e.Error != nil || len(e.CreateItems) != 3 {
+				t.Fatalf("expected project /p/alpha/api/ext to return all 3 create_items, got %+v", e)
+			}
+		}
+	}
+	if !foundProj {
+		t.Fatalf("expected proj-admin on /p/alpha/api/ext, got %+v", projResp.Extensions)
+	}
+}

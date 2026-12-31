@@ -47,23 +47,44 @@ type extensionHomeCard struct {
 	DefaultVisible *bool             `json:"default_visible,omitempty"`
 	TargetView     string            `json:"target_view"`
 }
+type extensionCreateAction struct {
+	Kind                   string            `json:"kind"`
+	View                   string            `json:"view,omitempty"`
+	Query                  map[string]string `json:"query,omitempty"`
+	Prompt                 string            `json:"prompt,omitempty"`
+	RequirePrimaryCheckout *bool             `json:"require_primary_checkout,omitempty"`
+}
+type extensionCreateItem struct {
+	ID              string                `json:"id"`
+	Title           string                `json:"title"`
+	TitleI18n       map[string]string     `json:"title_i18n,omitempty"`
+	Description     string                `json:"description,omitempty"`
+	DescriptionI18n map[string]string     `json:"description_i18n,omitempty"`
+	Group           string                `json:"group,omitempty"`
+	Icon            string                `json:"icon,omitempty"`
+	Workspaces      []string              `json:"workspaces"`
+	Order           *int                  `json:"order,omitempty"`
+	When            string                `json:"when,omitempty"`
+	Action          extensionCreateAction `json:"action"`
+}
 type extensionService struct {
 	Command []string `json:"command"`
 	Health  string   `json:"health,omitempty"`
 }
 type extensionManifest struct {
-	Scope        string              `json:"scope,omitempty"`
-	GlobalVault  bool                `json:"global_vault,omitempty"`
-	RequiresMeta string              `json:"requires_meta,omitempty"`
-	Schema       int                 `json:"schema"`
-	Title        string              `json:"title"`
-	TitleI18n    map[string]string   `json:"title_i18n,omitempty"`
-	Module       string              `json:"module"`
-	Styles       []string            `json:"styles,omitempty"`
-	Views        []extensionView     `json:"views"`
-	HomeCards    []extensionHomeCard `json:"home_cards,omitempty"`
-	Order        *int                `json:"order,omitempty"`
-	Service      *extensionService   `json:"service,omitempty"`
+	Scope        string                `json:"scope,omitempty"`
+	GlobalVault  bool                  `json:"global_vault,omitempty"`
+	RequiresMeta string                `json:"requires_meta,omitempty"`
+	Schema       int                   `json:"schema"`
+	Title        string                `json:"title"`
+	TitleI18n    map[string]string     `json:"title_i18n,omitempty"`
+	Module       string                `json:"module"`
+	Styles       []string              `json:"styles,omitempty"`
+	Views        []extensionView       `json:"views"`
+	HomeCards    []extensionHomeCard   `json:"home_cards,omitempty"`
+	CreateItems  []extensionCreateItem `json:"create_items,omitempty"`
+	Order        *int                  `json:"order,omitempty"`
+	Service      *extensionService     `json:"service,omitempty"`
 }
 type extension struct {
 	lifetime           context.Context
@@ -72,18 +93,19 @@ type extension struct {
 	OwnerProjectID     string `json:"owner_project_id,omitempty"`
 	logDir             string
 	instanceKey        string
-	Name               string              `json:"name"`
-	Source             string              `json:"source"`
-	Title              string              `json:"title,omitempty"`
-	TitleI18n          map[string]string   `json:"title_i18n,omitempty"`
-	Views              []extensionView     `json:"views,omitempty"`
-	HomeCards          []extensionHomeCard `json:"home_cards,omitempty"`
-	Module             string              `json:"module,omitempty"`
-	Styles             []string            `json:"styles"`
-	Service            bool                `json:"service"`
-	Order              *int                `json:"order,omitempty"`
-	Version            string              `json:"version,omitempty"`
-	Error              *string             `json:"error"`
+	Name               string                `json:"name"`
+	Source             string                `json:"source"`
+	Title              string                `json:"title,omitempty"`
+	TitleI18n          map[string]string     `json:"title_i18n,omitempty"`
+	Views              []extensionView       `json:"views,omitempty"`
+	HomeCards          []extensionHomeCard   `json:"home_cards,omitempty"`
+	CreateItems        []extensionCreateItem `json:"create_items,omitempty"`
+	Module             string                `json:"module,omitempty"`
+	Styles             []string              `json:"styles"`
+	Service            bool                  `json:"service"`
+	Order              *int                  `json:"order,omitempty"`
+	Version            string                `json:"version,omitempty"`
+	Error              *string               `json:"error"`
 	manifest           extensionManifest
 	root, web, project string
 	policyRoot         string
@@ -184,7 +206,7 @@ func readExtension(name, source, root, project string) extension {
 	// Explicit null is not an optional array/object; schema 1 accepts only declared types.
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &fields)
-	if !extensionFields(fields, "schema", "title", "title_i18n", "module", "styles", "views", "home_cards", "order", "service", "scope", "requires_meta", "global_vault") {
+	if !extensionFields(fields, "schema", "title", "title_i18n", "module", "styles", "views", "home_cards", "create_items", "order", "service", "scope", "requires_meta", "global_vault") {
 		return invalid("invalid manifest fields")
 	}
 	var viewFields []map[string]json.RawMessage
@@ -224,7 +246,7 @@ func readExtension(name, source, root, project string) extension {
 	if m.Order != nil && (*m.Order < 0 || *m.Order > 10000) {
 		return invalid("order must be an integer from 0 to 10000")
 	}
-	for _, k := range []string{"title_i18n", "styles", "home_cards", "service", "order", "scope", "requires_meta", "global_vault"} {
+	for _, k := range []string{"title_i18n", "styles", "home_cards", "create_items", "service", "order", "scope", "requires_meta", "global_vault"} {
 		if v, ok := fields[k]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			return invalid("invalid " + k)
 		}
@@ -254,11 +276,13 @@ func readExtension(name, source, root, project string) extension {
 		}
 	}
 	seen := map[string]bool{}
+	viewGlobalVault := map[string]bool{}
 	for _, v := range m.Views {
 		if !validExtensionName(v.ID) || seen[v.ID] || strings.TrimSpace(v.Title) == "" {
 			return invalid("invalid or duplicate view")
 		}
 		seen[v.ID] = true
+		viewGlobalVault[v.ID] = v.GlobalVault == nil || *v.GlobalVault
 	}
 	if rawCards, hasCards := fields["home_cards"]; hasCards {
 		var cardFields []map[string]json.RawMessage
@@ -318,6 +342,11 @@ func readExtension(name, source, root, project string) extension {
 			}
 		}
 	}
+	if rawCreateItems, hasCreateItems := fields["create_items"]; hasCreateItems {
+		if errMsg := validateCreateItems(rawCreateItems, m.CreateItems, effectiveScopeForViews, m.GlobalVault, seen, viewGlobalVault); errMsg != "" {
+			return invalid(errMsg)
+		}
+	}
 	if m.Service != nil {
 		if len(m.Service.Command) == 0 {
 			return invalid("invalid service command")
@@ -373,6 +402,7 @@ func readExtension(name, source, root, project string) extension {
 	e.TitleI18n = m.TitleI18n
 	e.Views = m.Views
 	e.HomeCards = m.HomeCards
+	e.CreateItems = m.CreateItems
 	e.Service = m.Service != nil
 	e.Version = fmt.Sprintf("%x", hash.Sum(nil))[:12]
 	base := "/api/ext/" + name + "/web/"
@@ -595,17 +625,36 @@ func (h *multiProjectHost) globalExtensions() ([]extension, error) {
 		}
 		if isGlobalVaultExt && e.Scope != "singleton" && e.Error == nil {
 			filteredViews := make([]extensionView, 0, len(e.Views))
+			allowedViews := map[string]bool{}
 			for _, v := range e.Views {
 				if v.GlobalVault != nil && !*v.GlobalVault {
 					continue
 				}
 				filteredViews = append(filteredViews, v)
+				allowedViews[v.ID] = true
 			}
 			if len(filteredViews) == 0 {
 				delete(selected, name)
 				continue
 			}
 			e.Views = filteredViews
+			if len(e.CreateItems) > 0 {
+				filteredItems := make([]extensionCreateItem, 0, len(e.CreateItems))
+				for _, item := range e.CreateItems {
+					if !containsName(item.Workspaces, "global") {
+						continue
+					}
+					if item.Action.View != "" && !allowedViews[item.Action.View] {
+						continue
+					}
+					filteredItems = append(filteredItems, item)
+				}
+				if len(filteredItems) == 0 {
+					e.CreateItems = nil
+				} else {
+					e.CreateItems = filteredItems
+				}
+			}
 			selected[name] = e
 		}
 	}
@@ -773,6 +822,167 @@ func escapeExtensionPath(path string) string {
 		parts[i] = url.PathEscape(p)
 	}
 	return strings.Join(parts, "/")
+}
+
+func validateCreateItems(rawCreateItems json.RawMessage, items []extensionCreateItem, effectiveScope string, globalVault bool, declaredViews map[string]bool, viewGlobalVault map[string]bool) string {
+	var itemFields []map[string]json.RawMessage
+	if err := json.Unmarshal(rawCreateItems, &itemFields); err != nil {
+		return "invalid create_items"
+	}
+	if len(itemFields) != len(items) {
+		return "invalid create_items"
+	}
+	seenItems := map[string]bool{}
+	for i, item := range itemFields {
+		if !extensionFields(item, "id", "title", "title_i18n", "description", "description_i18n", "group", "icon", "workspaces", "order", "when", "action") {
+			return "invalid create_item fields"
+		}
+		for _, k := range []string{"id", "title", "title_i18n", "description", "description_i18n", "group", "icon", "workspaces", "order", "when", "action"} {
+			if v, ok := item[k]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+				return "invalid create_item " + k
+			}
+		}
+		ci := &items[i]
+		if !validExtensionName(ci.ID) || seenItems[ci.ID] || strings.TrimSpace(ci.Title) == "" {
+			return "invalid or duplicate create_item"
+		}
+		seenItems[ci.ID] = true
+		if rawI18n, ok := item["title_i18n"]; ok && !validTitleI18n(rawI18n, ci.TitleI18n) {
+			return "invalid create_item title_i18n"
+		}
+		if rawDescI18n, ok := item["description_i18n"]; ok && !validTitleI18n(rawDescI18n, ci.DescriptionI18n) {
+			return "invalid create_item description_i18n"
+		}
+		if _, ok := item["group"]; ok {
+			switch ci.Group {
+			case "collaboration", "knowledge", "automation", "project", "domain":
+			default:
+				return "invalid create_item group"
+			}
+		} else {
+			ci.Group = "domain"
+		}
+		if _, ok := item["icon"]; ok {
+			if strings.TrimSpace(ci.Icon) == "" || !declaredViews[ci.Icon] {
+				return "create_item icon must match a declared view"
+			}
+		}
+		if len(ci.Workspaces) == 0 {
+			return "invalid create_item workspaces"
+		}
+		seenWS := map[string]bool{}
+		targetsGlobal := false
+		for _, ws := range ci.Workspaces {
+			if ws != "global" && ws != "project" {
+				return "invalid create_item workspace"
+			}
+			if seenWS[ws] {
+				return "duplicate create_item workspace"
+			}
+			seenWS[ws] = true
+			if ws == "global" {
+				targetsGlobal = true
+			}
+			if effectiveScope == "singleton" && ws == "project" {
+				return "singleton create_items cannot target project workspace"
+			}
+			if effectiveScope == "project" && !globalVault && ws == "global" {
+				return "project create_items without global_vault cannot target global workspace"
+			}
+		}
+		if _, ok := item["order"]; ok {
+			if ci.Order == nil || *ci.Order < 0 || *ci.Order > 10000 {
+				return "create_item order must be an integer from 0 to 10000"
+			}
+		} else {
+			defaultOrder := 1000
+			ci.Order = &defaultOrder
+		}
+		if _, ok := item["when"]; ok {
+			switch ci.When {
+			case "always", "writable", "git_repo":
+			default:
+				return "invalid create_item when"
+			}
+		} else {
+			ci.When = "writable"
+		}
+		rawAction, hasAction := item["action"]
+		if !hasAction {
+			return "invalid create_item action"
+		}
+		var actionFields map[string]json.RawMessage
+		if err := json.Unmarshal(rawAction, &actionFields); err != nil || actionFields == nil {
+			return "invalid create_item action"
+		}
+		if rawKind, ok := actionFields["kind"]; !ok || bytes.Equal(bytes.TrimSpace(rawKind), []byte("null")) {
+			return "invalid create_item action kind"
+		}
+		switch ci.Action.Kind {
+		case "open_view":
+			if !extensionFields(actionFields, "kind", "view", "query") {
+				return "invalid create_item action fields"
+			}
+			for _, k := range []string{"view", "query"} {
+				if v, ok := actionFields[k]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+					return "invalid create_item action " + k
+				}
+			}
+			if strings.TrimSpace(ci.Action.View) == "" || !declaredViews[ci.Action.View] {
+				return "create_item action view must match a declared view"
+			}
+			if rawQuery, ok := actionFields["query"]; ok && !validQueryMap(rawQuery, ci.Action.Query) {
+				return "invalid create_item action query"
+			}
+		case "chat_draft":
+			if !extensionFields(actionFields, "kind", "prompt", "require_primary_checkout", "view", "query") {
+				return "invalid create_item action fields"
+			}
+			for _, k := range []string{"prompt", "require_primary_checkout", "view", "query"} {
+				if v, ok := actionFields[k]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+					return "invalid create_item action " + k
+				}
+			}
+			if strings.TrimSpace(ci.Action.Prompt) == "" {
+				return "invalid create_item action prompt"
+			}
+			if _, ok := actionFields["view"]; ok {
+				if strings.TrimSpace(ci.Action.View) == "" || !declaredViews[ci.Action.View] {
+					return "create_item action view must match a declared view"
+				}
+			}
+			if rawQuery, ok := actionFields["query"]; ok {
+				if !validQueryMap(rawQuery, ci.Action.Query) {
+					return "invalid create_item action query"
+				}
+				if strings.TrimSpace(ci.Action.View) == "" {
+					return "create_item action query requires view"
+				}
+			}
+		default:
+			return "invalid create_item action kind"
+		}
+		if effectiveScope == "project" && globalVault && targetsGlobal && ci.Action.View != "" && !viewGlobalVault[ci.Action.View] {
+			return "global create_item cannot target a view with global_vault=false"
+		}
+	}
+	return ""
+}
+
+func validQueryMap(raw json.RawMessage, query map[string]string) bool {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || query == nil {
+		return false
+	}
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawMap); err != nil || rawMap == nil {
+		return false
+	}
+	for k, v := range rawMap {
+		if strings.TrimSpace(k) == "" || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return false
+		}
+	}
+	return true
 }
 
 func validTitleI18n(raw json.RawMessage, labels map[string]string) bool {

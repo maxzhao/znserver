@@ -1550,3 +1550,81 @@ func TestExtensionsHomeCardsValidation(t *testing.T) {
 		t.Fatalf("expected size validation error, got %+v", e)
 	}
 }
+
+func TestExtensionsCreateItemsValidation(t *testing.T) {
+	global := t.TempDir()
+	mk := func(name, manifest string) {
+		pkg := filepath.Join(global, name)
+		extWrite(t, filepath.Join(pkg, "web/extension.json"), manifest)
+		extWrite(t, filepath.Join(pkg, "web/main.mjs"), "export const activate = () => ({views:{}})")
+	}
+	mk("ok-defaults", `{"schema":1,"title":"Def","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"new-item","title":"Item","workspaces":["project"],"action":{"kind":"open_view","view":"board","query":{"create":"1"}}}]}`)
+	mk("ok-full", `{"schema":1,"scope":"project","global_vault":true,"title":"Full","module":"main.mjs","views":[{"id":"board","title":"Board"},{"id":"files","title":"Files","global_vault":false}],"create_items":[{"id":"new-board","title":"Board Item","title_i18n":{"zh-CN":"看板项"},"description":"desc","description_i18n":{"zh-CN":"说明"},"group":"automation","icon":"board","workspaces":["global","project"],"order":20,"when":"git_repo","action":{"kind":"open_view","view":"board","query":{"create":"1"}}},{"id":"new-draft","title":"Draft","workspaces":["project"],"action":{"kind":"chat_draft","prompt":"Create item","require_primary_checkout":true,"view":"files","query":{"create":"file"}}}]}`)
+	mk("ok-singleton", `{"schema":1,"scope":"singleton","title":"Sing","module":"main.mjs","views":[{"id":"home","title":"Home"}],"create_items":[{"id":"sched","title":"Schedule","group":"collaboration","workspaces":["global"],"when":"always","action":{"kind":"chat_draft","prompt":"Draft"}}],"home_cards":[]}`)
+	mk("ok-empty", `{"schema":1,"title":"Empty","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[]}`)
+	mk("bad-null", `{"schema":1,"title":"N","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":null}`)
+	mk("bad-unknown", `{"schema":1,"title":"U","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","workspaces":["project"],"extra":1,"action":{"kind":"open_view","view":"board"}}]}`)
+	mk("bad-id", `{"schema":1,"title":"ID","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"Bad_ID","title":"C","workspaces":["project"],"action":{"kind":"open_view","view":"board"}}]}`)
+	mk("bad-dup-id", `{"schema":1,"title":"Dup","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"A","workspaces":["project"],"action":{"kind":"open_view","view":"board"}},{"id":"c1","title":"B","workspaces":["project"],"action":{"kind":"open_view","view":"board"}}]}`)
+	mk("bad-group", `{"schema":1,"title":"G","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","group":"misc","workspaces":["project"],"action":{"kind":"open_view","view":"board"}}]}`)
+	mk("bad-icon", `{"schema":1,"title":"I","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","icon":"missing","workspaces":["project"],"action":{"kind":"open_view","view":"board"}}]}`)
+	mk("bad-order", `{"schema":1,"title":"O","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","order":10001,"workspaces":["project"],"action":{"kind":"open_view","view":"board"}}]}`)
+	mk("bad-when", `{"schema":1,"title":"W","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","when":"never","workspaces":["project"],"action":{"kind":"open_view","view":"board"}}]}`)
+	mk("bad-ws-dup", `{"schema":1,"title":"WD","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","workspaces":["project","project"],"action":{"kind":"open_view","view":"board"}}]}`)
+	mk("bad-singleton-proj", `{"schema":1,"scope":"singleton","title":"S","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","workspaces":["project"],"action":{"kind":"open_view","view":"board"}}]}`)
+	mk("bad-proj-global", `{"schema":1,"scope":"project","title":"P","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","workspaces":["global"],"action":{"kind":"open_view","view":"board"}}]}`)
+	mk("bad-gv-view-false", `{"schema":1,"scope":"project","global_vault":true,"title":"GV","module":"main.mjs","views":[{"id":"files","title":"Files","global_vault":false}],"create_items":[{"id":"c1","title":"C","workspaces":["global"],"action":{"kind":"open_view","view":"files"}}]}`)
+	mk("bad-gv-draft-false", `{"schema":1,"scope":"project","global_vault":true,"title":"GVD","module":"main.mjs","views":[{"id":"files","title":"Files","global_vault":false}],"create_items":[{"id":"c1","title":"C","workspaces":["global","project"],"action":{"kind":"chat_draft","prompt":"x","view":"files"}}]}`)
+	mk("bad-action-view", `{"schema":1,"title":"V","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","workspaces":["project"],"action":{"kind":"open_view","view":"missing"}}]}`)
+	mk("bad-action-prompt", `{"schema":1,"title":"Pr","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","workspaces":["project"],"action":{"kind":"chat_draft","prompt":"  "}}]}`)
+	mk("bad-action-query-null", `{"schema":1,"title":"Q","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","workspaces":["project"],"action":{"kind":"open_view","view":"board","query":{"a":null}}}]}`)
+	mk("bad-action-query-no-view", `{"schema":1,"title":"QV","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","workspaces":["project"],"action":{"kind":"chat_draft","prompt":"hi","query":{"a":"1"}}}]}`)
+	mk("bad-open-view-prompt", `{"schema":1,"title":"OP","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","workspaces":["project"],"action":{"kind":"open_view","view":"board","prompt":"nope"}}]}`)
+	mk("bad-action-kind", `{"schema":1,"title":"K","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","workspaces":["project"],"action":{"kind":"shell","view":"board"}}]}`)
+	mk("bad-desc-null", `{"schema":1,"title":"DN","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","description":null,"workspaces":["project"],"action":{"kind":"open_view","view":"board"}}]}`)
+	mk("bad-desc-i18n", `{"schema":1,"title":"DI","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"c1","title":"C","description_i18n":{"zh-CN":""},"workspaces":["project"],"action":{"kind":"open_view","view":"board"}}]}`)
+	mk("bad-long-id", `{"schema":1,"title":"LID","module":"main.mjs","views":[{"id":"board","title":"Board"}],"create_items":[{"id":"`+strings.Repeat("a", 65)+`","title":"C","workspaces":["project"],"action":{"kind":"open_view","view":"board"}}]}`)
+
+	got := discoverExtensionRoot(global, "global", "")
+	if e := got["ok-defaults"]; e.Error != nil || len(e.CreateItems) != 1 || e.CreateItems[0].Group != "domain" || e.CreateItems[0].When != "writable" || e.CreateItems[0].Order == nil || *e.CreateItems[0].Order != 1000 {
+		t.Fatalf("expected valid defaults on create_items, got %+v", e)
+	}
+	if e := got["ok-full"]; e.Error != nil || len(e.CreateItems) != 2 || e.CreateItems[0].Group != "automation" || e.CreateItems[0].Icon != "board" || *e.CreateItems[0].Order != 20 || e.CreateItems[0].When != "git_repo" || e.CreateItems[1].Action.Kind != "chat_draft" || e.CreateItems[1].Action.RequirePrimaryCheckout == nil || !*e.CreateItems[1].Action.RequirePrimaryCheckout {
+		t.Fatalf("expected full valid create_items, got %+v", e)
+	}
+	if e := got["ok-singleton"]; e.Error != nil || len(e.CreateItems) != 1 || e.CreateItems[0].Action.Prompt != "Draft" {
+		t.Fatalf("expected valid singleton create_items, got %+v", e)
+	}
+	if e := got["ok-empty"]; e.Error != nil || len(e.CreateItems) != 0 {
+		t.Fatalf("expected valid empty create_items, got %+v", e)
+	}
+	expectErr := func(name, substr string) {
+		t.Helper()
+		e := got[name]
+		if e.Error == nil || !strings.Contains(*e.Error, substr) {
+			t.Fatalf("%s: expected error containing %q, got %+v", name, substr, e)
+		}
+	}
+	expectErr("bad-null", "invalid create_items")
+	expectErr("bad-unknown", "invalid manifest JSON or fields")
+	expectErr("bad-id", "invalid or duplicate create_item")
+	expectErr("bad-dup-id", "invalid or duplicate create_item")
+	expectErr("bad-group", "invalid create_item group")
+	expectErr("bad-icon", "create_item icon must match a declared view")
+	expectErr("bad-order", "create_item order")
+	expectErr("bad-when", "invalid create_item when")
+	expectErr("bad-ws-dup", "duplicate create_item workspace")
+	expectErr("bad-singleton-proj", "singleton create_items cannot target project workspace")
+	expectErr("bad-proj-global", "project create_items without global_vault cannot target global workspace")
+	expectErr("bad-gv-view-false", "global_vault=false")
+	expectErr("bad-gv-draft-false", "global_vault=false")
+	expectErr("bad-action-view", "action view must match a declared view")
+	expectErr("bad-action-prompt", "invalid create_item action prompt")
+	expectErr("bad-action-query-null", "invalid create_item action query")
+	expectErr("bad-action-query-no-view", "query requires view")
+	expectErr("bad-open-view-prompt", "invalid create_item action fields")
+	expectErr("bad-action-kind", "invalid create_item action kind")
+	expectErr("bad-desc-null", "invalid create_item description")
+	expectErr("bad-desc-i18n", "invalid create_item description_i18n")
+	expectErr("bad-long-id", "invalid or duplicate create_item")
+}
