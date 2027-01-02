@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
@@ -28,7 +30,58 @@ var (
 func validExtensionName(s string) bool { return len(s) <= 64 && extensionName.MatchString(s) }
 func validRequiresMeta(s string) bool  { return requiresMetaPath.MatchString(s) }
 
-var extensionHomeCardID = regexp.MustCompile(`^[a-z0-9_-]+$`)
+var (
+	extensionHomeCardID     = regexp.MustCompile(`^[a-z0-9_-]+$`)
+	extensionSettingGroupID = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
+	extensionSettingKey     = regexp.MustCompile(`^[a-zA-Z0-9_]{1,64}$`)
+)
+
+const (
+	maxExtensionSettingFields = 64
+)
+
+type extensionSettingGroup struct {
+	ID              string            `json:"id"`
+	Title           string            `json:"title"`
+	TitleI18n       map[string]string `json:"title_i18n,omitempty"`
+	Description     string            `json:"description,omitempty"`
+	DescriptionI18n map[string]string `json:"description_i18n,omitempty"`
+}
+
+type extensionSettingOption struct {
+	Value     string            `json:"value"`
+	Label     string            `json:"label"`
+	LabelI18n map[string]string `json:"label_i18n,omitempty"`
+}
+
+type extensionSettingField struct {
+	Key             string                   `json:"key"`
+	Group           string                   `json:"group,omitempty"`
+	Type            string                   `json:"type"`
+	Title           string                   `json:"title"`
+	TitleI18n       map[string]string        `json:"title_i18n,omitempty"`
+	Description     string                   `json:"description,omitempty"`
+	DescriptionI18n map[string]string        `json:"description_i18n,omitempty"`
+	Scope           string                   `json:"scope,omitempty"`
+	Hidden          *bool                    `json:"hidden,omitempty"`
+	Default         json.RawMessage          `json:"default"`
+	Control         string                   `json:"control,omitempty"`
+	Options         []extensionSettingOption `json:"options,omitempty"`
+	Min             *float64                 `json:"min,omitempty"`
+	Max             *float64                 `json:"max,omitempty"`
+	Step            *float64                 `json:"step,omitempty"`
+	Unit            string                   `json:"unit,omitempty"`
+	Integer         *bool                    `json:"integer,omitempty"`
+	MaxLength       *int                     `json:"max_length,omitempty"`
+	Placeholder     string                   `json:"placeholder,omitempty"`
+	PlaceholderI18n map[string]string        `json:"placeholder_i18n,omitempty"`
+}
+
+type extensionSettings struct {
+	Custom *bool                   `json:"custom,omitempty"`
+	Groups []extensionSettingGroup `json:"groups,omitempty"`
+	Fields []extensionSettingField `json:"fields,omitempty"`
+}
 
 type extensionView struct {
 	ID          string            `json:"id"`
@@ -83,6 +136,7 @@ type extensionManifest struct {
 	Views        []extensionView       `json:"views"`
 	HomeCards    []extensionHomeCard   `json:"home_cards,omitempty"`
 	CreateItems  []extensionCreateItem `json:"create_items,omitempty"`
+	Settings     *extensionSettings    `json:"settings,omitempty"`
 	Order        *int                  `json:"order,omitempty"`
 	Service      *extensionService     `json:"service,omitempty"`
 }
@@ -100,6 +154,7 @@ type extension struct {
 	Views              []extensionView       `json:"views,omitempty"`
 	HomeCards          []extensionHomeCard   `json:"home_cards,omitempty"`
 	CreateItems        []extensionCreateItem `json:"create_items,omitempty"`
+	Settings           *extensionSettings    `json:"settings,omitempty"`
 	Module             string                `json:"module,omitempty"`
 	Styles             []string              `json:"styles"`
 	Service            bool                  `json:"service"`
@@ -206,7 +261,7 @@ func readExtension(name, source, root, project string) extension {
 	// Explicit null is not an optional array/object; schema 1 accepts only declared types.
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &fields)
-	if !extensionFields(fields, "schema", "title", "title_i18n", "module", "styles", "views", "home_cards", "create_items", "order", "service", "scope", "requires_meta", "global_vault") {
+	if !extensionFields(fields, "schema", "title", "title_i18n", "module", "styles", "views", "home_cards", "create_items", "settings", "order", "service", "scope", "requires_meta", "global_vault") {
 		return invalid("invalid manifest fields")
 	}
 	var viewFields []map[string]json.RawMessage
@@ -246,7 +301,7 @@ func readExtension(name, source, root, project string) extension {
 	if m.Order != nil && (*m.Order < 0 || *m.Order > 10000) {
 		return invalid("order must be an integer from 0 to 10000")
 	}
-	for _, k := range []string{"title_i18n", "styles", "home_cards", "create_items", "service", "order", "scope", "requires_meta", "global_vault"} {
+	for _, k := range []string{"title_i18n", "styles", "home_cards", "create_items", "settings", "service", "order", "scope", "requires_meta", "global_vault"} {
 		if v, ok := fields[k]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			return invalid("invalid " + k)
 		}
@@ -347,6 +402,11 @@ func readExtension(name, source, root, project string) extension {
 			return invalid(errMsg)
 		}
 	}
+	if rawSettings, hasSettings := fields["settings"]; hasSettings {
+		if errMsg := validateExtensionSettings(rawSettings, m.Settings, effectiveScopeForViews); errMsg != "" {
+			return invalid(errMsg)
+		}
+	}
 	if m.Service != nil {
 		if len(m.Service.Command) == 0 {
 			return invalid("invalid service command")
@@ -403,6 +463,7 @@ func readExtension(name, source, root, project string) extension {
 	e.Views = m.Views
 	e.HomeCards = m.HomeCards
 	e.CreateItems = m.CreateItems
+	e.Settings = m.Settings
 	e.Service = m.Service != nil
 	e.Version = fmt.Sprintf("%x", hash.Sum(nil))[:12]
 	base := "/api/ext/" + name + "/web/"
@@ -983,6 +1044,281 @@ func validQueryMap(raw json.RawMessage, query map[string]string) bool {
 		}
 	}
 	return true
+}
+
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func validateExtensionSettings(rawSettings json.RawMessage, settings *extensionSettings, effectiveScope string) string {
+	if isJSONNull(rawSettings) || settings == nil {
+		return "invalid settings"
+	}
+	var topFields map[string]json.RawMessage
+	if err := json.Unmarshal(rawSettings, &topFields); err != nil || topFields == nil {
+		return "invalid settings"
+	}
+	if !extensionFields(topFields, "custom", "groups", "fields") {
+		return "invalid settings fields"
+	}
+	for _, k := range []string{"custom", "groups", "fields"} {
+		if v, ok := topFields[k]; ok && isJSONNull(v) {
+			return "invalid settings " + k
+		}
+	}
+
+	seenGroups := map[string]bool{}
+	if rawGroups, hasGroups := topFields["groups"]; hasGroups {
+		var groupMaps []map[string]json.RawMessage
+		if err := json.Unmarshal(rawGroups, &groupMaps); err != nil || groupMaps == nil {
+			return "invalid settings groups"
+		}
+		if len(groupMaps) != len(settings.Groups) {
+			return "invalid settings groups"
+		}
+		for i, gm := range groupMaps {
+			if !extensionFields(gm, "id", "title", "title_i18n", "description", "description_i18n") {
+				return "invalid settings group fields"
+			}
+			for _, k := range []string{"id", "title", "title_i18n", "description", "description_i18n"} {
+				if v, ok := gm[k]; ok && isJSONNull(v) {
+					return "invalid settings group " + k
+				}
+			}
+			g := &settings.Groups[i]
+			if !extensionSettingGroupID.MatchString(g.ID) || seenGroups[g.ID] || strings.TrimSpace(g.Title) == "" {
+				return "invalid or duplicate settings group"
+			}
+			seenGroups[g.ID] = true
+			if rawI18n, ok := gm["title_i18n"]; ok && !validTitleI18n(rawI18n, g.TitleI18n) {
+				return "invalid settings group title_i18n"
+			}
+			if rawDescI18n, ok := gm["description_i18n"]; ok && !validTitleI18n(rawDescI18n, g.DescriptionI18n) {
+				return "invalid settings group description_i18n"
+			}
+		}
+	}
+
+	if rawFields, hasFields := topFields["fields"]; hasFields {
+		var fieldMaps []map[string]json.RawMessage
+		if err := json.Unmarshal(rawFields, &fieldMaps); err != nil || fieldMaps == nil {
+			return "invalid settings fields"
+		}
+		if len(fieldMaps) > maxExtensionSettingFields {
+			return "settings fields exceed maximum of 64"
+		}
+		if len(fieldMaps) != len(settings.Fields) {
+			return "invalid settings fields"
+		}
+		seenKeys := map[string]bool{}
+		for i, fm := range fieldMaps {
+			if fm == nil {
+				return "invalid settings field"
+			}
+			for k, v := range fm {
+				if isJSONNull(v) {
+					return "invalid settings field " + k
+				}
+			}
+			f := &settings.Fields[i]
+			allowedKeys := []string{"key", "group", "type", "title", "title_i18n", "description", "description_i18n", "scope", "hidden", "default"}
+			switch f.Type {
+			case "boolean", "json":
+			case "select":
+				allowedKeys = append(allowedKeys, "control", "options")
+			case "number", "range":
+				allowedKeys = append(allowedKeys, "min", "max", "step", "unit", "integer")
+			case "string", "text":
+				allowedKeys = append(allowedKeys, "max_length", "placeholder", "placeholder_i18n")
+			default:
+				return "invalid settings field type"
+			}
+			if !extensionFields(fm, allowedKeys...) {
+				return "invalid settings field keys"
+			}
+			if !extensionSettingKey.MatchString(f.Key) || seenKeys[f.Key] || strings.TrimSpace(f.Title) == "" {
+				return "invalid or duplicate settings field"
+			}
+			seenKeys[f.Key] = true
+			if _, ok := fm["group"]; ok {
+				if strings.TrimSpace(f.Group) == "" || !seenGroups[f.Group] {
+					return "settings field group must match a declared group"
+				}
+			}
+			if rawI18n, ok := fm["title_i18n"]; ok && !validTitleI18n(rawI18n, f.TitleI18n) {
+				return "invalid settings field title_i18n"
+			}
+			if rawDescI18n, ok := fm["description_i18n"]; ok && !validTitleI18n(rawDescI18n, f.DescriptionI18n) {
+				return "invalid settings field description_i18n"
+			}
+			if rawPhI18n, ok := fm["placeholder_i18n"]; ok && !validTitleI18n(rawPhI18n, f.PlaceholderI18n) {
+				return "invalid settings field placeholder_i18n"
+			}
+			if _, hasScope := fm["scope"]; hasScope {
+				switch f.Scope {
+				case "both", "global", "project":
+				default:
+					return "invalid settings field scope"
+				}
+				if effectiveScope == "singleton" && f.Scope != "global" {
+					return "singleton extension settings only allow global scope"
+				}
+			} else if effectiveScope == "singleton" {
+				f.Scope = "global"
+			} else {
+				f.Scope = "both"
+			}
+			rawDef, hasDef := fm["default"]
+			if !hasDef || isJSONNull(rawDef) {
+				return "settings field default is required"
+			}
+			trimmedDef := bytes.TrimSpace(rawDef)
+			if errMsg := validateSettingFieldByType(f, fm, trimmedDef); errMsg != "" {
+				return errMsg
+			}
+		}
+	}
+	return ""
+}
+
+func validateSettingFieldByType(f *extensionSettingField, fm map[string]json.RawMessage, trimmedDef []byte) string {
+	switch f.Type {
+	case "boolean":
+		if !bytes.Equal(trimmedDef, []byte("true")) && !bytes.Equal(trimmedDef, []byte("false")) {
+			return "settings boolean default must be a boolean"
+		}
+	case "select":
+		if _, hasControl := fm["control"]; hasControl {
+			if f.Control != "select" && f.Control != "segmented" {
+				return "invalid settings select control"
+			}
+		}
+		rawOpts, hasOpts := fm["options"]
+		if !hasOpts {
+			return "settings select options are required"
+		}
+		var optMaps []map[string]json.RawMessage
+		if err := json.Unmarshal(rawOpts, &optMaps); err != nil || optMaps == nil || len(optMaps) == 0 || len(optMaps) != len(f.Options) {
+			return "invalid settings select options"
+		}
+		seenOptVals := map[string]bool{}
+		for j, om := range optMaps {
+			if !extensionFields(om, "value", "label", "label_i18n") {
+				return "invalid settings option fields"
+			}
+			for _, k := range []string{"value", "label", "label_i18n"} {
+				if v, ok := om[k]; ok && isJSONNull(v) {
+					return "invalid settings option " + k
+				}
+			}
+			opt := &f.Options[j]
+			if strings.TrimSpace(opt.Value) == "" || seenOptVals[opt.Value] || strings.TrimSpace(opt.Label) == "" {
+				return "invalid or duplicate settings select option"
+			}
+			seenOptVals[opt.Value] = true
+			if rawI18n, ok := om["label_i18n"]; ok && !validTitleI18n(rawI18n, opt.LabelI18n) {
+				return "invalid settings option label_i18n"
+			}
+		}
+		if len(trimmedDef) == 0 || trimmedDef[0] != '"' {
+			return "settings select default must be a string"
+		}
+		var defVal string
+		if err := json.Unmarshal(trimmedDef, &defVal); err != nil || !seenOptVals[defVal] {
+			return "settings select default must match an option value"
+		}
+	case "number", "range":
+		integerOnly := f.Integer != nil && *f.Integer
+		if f.Min != nil && (math.IsNaN(*f.Min) || math.IsInf(*f.Min, 0)) {
+			return "invalid settings field min"
+		}
+		if f.Min != nil && integerOnly && math.Trunc(*f.Min) != *f.Min {
+			return "settings field min must be a whole number when integer is true"
+		}
+		if f.Max != nil && (math.IsNaN(*f.Max) || math.IsInf(*f.Max, 0)) {
+			return "invalid settings field max"
+		}
+		if f.Max != nil && integerOnly && math.Trunc(*f.Max) != *f.Max {
+			return "settings field max must be a whole number when integer is true"
+		}
+		if f.Min != nil && f.Max != nil {
+			if f.Type == "range" && *f.Min >= *f.Max {
+				return "settings field min must be strictly less than max for range"
+			}
+			if *f.Min > *f.Max {
+				return "settings field min must not exceed max"
+			}
+		}
+		if f.Step != nil && (math.IsNaN(*f.Step) || math.IsInf(*f.Step, 0) || *f.Step <= 0) {
+			return "settings field step must be positive"
+		}
+		if f.Step != nil && integerOnly && math.Trunc(*f.Step) != *f.Step {
+			return "settings field step must be a whole number when integer is true"
+		}
+		defNum, ok := parseStrictJSONNumber(trimmedDef)
+		if !ok {
+			return "settings numeric default must be a finite number"
+		}
+		if integerOnly && math.Trunc(defNum) != defNum {
+			return "settings integer default must be a whole number"
+		}
+		if f.Min != nil && defNum < *f.Min {
+			return "settings numeric default must be >= min"
+		}
+		if f.Max != nil && defNum > *f.Max {
+			return "settings numeric default must be <= max"
+		}
+	case "string", "text":
+		if f.MaxLength != nil && *f.MaxLength <= 0 {
+			return "settings max_length must be positive"
+		}
+		if len(trimmedDef) == 0 || trimmedDef[0] != '"' {
+			return "settings string default must be a string"
+		}
+		var defStr string
+		if err := json.Unmarshal(trimmedDef, &defStr); err != nil {
+			return "settings string default must be a string"
+		}
+		if f.MaxLength != nil && utf8.RuneCountInString(defStr) > *f.MaxLength {
+			return "settings string default exceeds max_length"
+		}
+		if len(trimmedDef) > maxExtSettingValueBytes {
+			return "settings default exceeds 4 KiB limit"
+		}
+	case "json":
+		if len(trimmedDef) == 0 || (trimmedDef[0] != '{' && trimmedDef[0] != '[') {
+			return "settings json default must be an object or array"
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, trimmedDef); err != nil {
+			return "invalid settings json default"
+		}
+		if compact.Len() > maxExtSettingValueBytes {
+			return "settings json default exceeds 4 KiB limit"
+		}
+	}
+	return ""
+}
+
+func parseStrictJSONNumber(trimmed []byte) (float64, bool) {
+	if len(trimmed) == 0 || (trimmed[0] != '-' && (trimmed[0] < '0' || trimmed[0] > '9')) {
+		return 0, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var n json.Number
+	if err := dec.Decode(&n); err != nil {
+		return 0, false
+	}
+	var extra any
+	if dec.Decode(&extra) != io.EOF {
+		return 0, false
+	}
+	f, err := n.Float64()
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	return f, true
 }
 
 func validTitleI18n(raw json.RawMessage, labels map[string]string) bool {

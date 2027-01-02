@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -18,11 +19,95 @@ import (
 )
 
 const (
-	maxPreferencesBytes   = 64 << 10 // 64 KiB
-	maxActivityMruEntries = 128
-	preferencesFileName   = "preferences.json"
-	maxStoredEnvelopePad  = 4 << 10 // covers revision/updatedAt wrapper keys on disk
+	maxPreferencesBytes     = 64 << 10 // 64 KiB
+	maxExtSettingValueBytes = 4 << 10  // 4 KiB
+	maxExtNamespaceBytes    = 16 << 10 // 16 KiB
+	maxExtSegmentLen        = 64
+	maxActivityMruEntries   = 128
+	preferencesFileName     = "preferences.json"
+	maxStoredEnvelopePad    = 4 << 10 // covers revision/updatedAt wrapper keys on disk
 )
+
+var extPreferenceKeyRe = regexp.MustCompile(`^ext\.([a-z0-9]+(?:-[a-z0-9]+)*)\.([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*)$`)
+
+func parseExtPreferenceKey(key string) (string, error) {
+	m := extPreferenceKeyRe.FindStringSubmatch(key)
+	if m == nil {
+		return "", httpStatusError{code: http.StatusBadRequest, msg: "invalid extension preference key: " + key}
+	}
+	if len(m[1]) > maxExtSegmentLen || len(m[2]) > maxExtSegmentLen {
+		return "", httpStatusError{code: http.StatusBadRequest, msg: "extension preference key segment exceeds 64 characters: " + key}
+	}
+	return m[1], nil
+}
+
+func validateExtPreferencesPatch(p preferencesPatch) (map[string]struct{}, error) {
+	touched := map[string]struct{}{}
+	for k, v := range p.patch {
+		if !strings.HasPrefix(k, "ext.") {
+			continue
+		}
+		extName, err := parseExtPreferenceKey(k)
+		if err != nil {
+			return nil, err
+		}
+		if v == nil {
+			continue
+		}
+		rawVal, err := json.Marshal(v)
+		if err != nil {
+			return nil, httpStatusError{code: http.StatusBadRequest, msg: "invalid extension preference value for key: " + k}
+		}
+		if len(rawVal) > maxExtSettingValueBytes {
+			return nil, httpStatusError{code: http.StatusRequestEntityTooLarge, msg: "extension preference value exceeds 4 KiB limit: " + k}
+		}
+		touched[extName] = struct{}{}
+	}
+	for _, k := range p.resetKeys {
+		if !strings.HasPrefix(k, "ext.") {
+			continue
+		}
+		if _, err := parseExtPreferenceKey(k); err != nil {
+			return nil, err
+		}
+	}
+	return touched, nil
+}
+
+func validateExtPreferencesTotals(prefs map[string]any, touched map[string]struct{}) error {
+	if len(touched) == 0 {
+		return nil
+	}
+	byExt := make(map[string]map[string]any, len(touched))
+	for k, v := range prefs {
+		if v == nil || !strings.HasPrefix(k, "ext.") {
+			continue
+		}
+		rest := k[len("ext."):]
+		dot := strings.IndexByte(rest, '.')
+		if dot <= 0 {
+			continue
+		}
+		extName := rest[:dot]
+		if _, ok := touched[extName]; !ok {
+			continue
+		}
+		if byExt[extName] == nil {
+			byExt[extName] = map[string]any{}
+		}
+		byExt[extName][k] = v
+	}
+	for extName, entries := range byExt {
+		raw, err := json.Marshal(entries)
+		if err != nil {
+			return httpStatusError{code: http.StatusBadRequest, msg: "invalid extension preferences for " + extName}
+		}
+		if len(raw) > maxExtNamespaceBytes {
+			return httpStatusError{code: http.StatusRequestEntityTooLarge, msg: "extension preferences exceed 16 KiB limit for " + extName}
+		}
+	}
+	return nil
+}
 
 type watchBus struct {
 	mu   sync.Mutex
@@ -383,7 +468,22 @@ func decodePreferencesPatch(w http.ResponseWriter, r *http.Request) (preferences
 			return preferencesPatch{}, httpStatusError{code: http.StatusBadRequest, msg: "preference keys must be non-empty"}
 		}
 	}
+	if _, err := validateExtPreferencesPatch(result); err != nil {
+		return preferencesPatch{}, err
+	}
 	return result, nil
+}
+
+func applyAndValidatePreferences(prefs map[string]any, p preferencesPatch) (map[string]any, error) {
+	touched, err := validateExtPreferencesPatch(p)
+	if err != nil {
+		return nil, err
+	}
+	next := applyPreferencesPatch(prefs, p)
+	if err := validateExtPreferencesTotals(next, touched); err != nil {
+		return nil, err
+	}
+	return next, nil
 }
 
 func applyPreferencesPatch(prefs map[string]any, p preferencesPatch) map[string]any {
@@ -653,10 +753,14 @@ func (s *Server) patchPreferences(w http.ResponseWriter, r *http.Request) {
 			stored, err = loadStoredPreferences(dir, true)
 		}
 		if err == nil {
-			stored.Preferences = applyPreferencesPatch(stored.Preferences, p)
-			stored.Revision++
-			stored.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-			err = saveStoredPreferences(dir, stored)
+			var next map[string]any
+			next, err = applyAndValidatePreferences(stored.Preferences, p)
+			if err == nil {
+				stored.Preferences = next
+				stored.Revision++
+				stored.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+				err = saveStoredPreferences(dir, stored)
+			}
 		}
 		owner.preferencesMu.Unlock()
 		if err != nil {
@@ -675,10 +779,14 @@ func (s *Server) patchPreferences(w http.ResponseWriter, r *http.Request) {
 		overrides, err = loadStoredPreferences(projDir, true)
 	}
 	if err == nil {
-		overrides.Preferences = applyPreferencesPatch(overrides.Preferences, p)
-		overrides.Revision++
-		overrides.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-		err = saveStoredPreferences(projDir, overrides)
+		var next map[string]any
+		next, err = applyAndValidatePreferences(overrides.Preferences, p)
+		if err == nil {
+			overrides.Preferences = next
+			overrides.Revision++
+			overrides.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			err = saveStoredPreferences(projDir, overrides)
+		}
 	}
 	var global storedPreferences
 	if err == nil {

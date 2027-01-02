@@ -1628,3 +1628,124 @@ func TestExtensionsCreateItemsValidation(t *testing.T) {
 	expectErr("bad-desc-i18n", "invalid create_item description_i18n")
 	expectErr("bad-long-id", "invalid or duplicate create_item")
 }
+
+func TestExtensionsSettingsManifestValidationAndListing(t *testing.T) {
+	_, ts, projRoot, global := extServer(t, "", "")
+	writeExt := func(root, name, manifest string) {
+		pkg := filepath.Join(root, name)
+		extWrite(t, filepath.Join(pkg, "web/extension.json"), manifest)
+		extWrite(t, filepath.Join(pkg, "web/main.mjs"), "export const activate = () => ({views:{}})")
+	}
+
+	validFull := `{
+		"schema": 1,
+		"title": "Radar",
+		"module": "main.mjs",
+		"views": [{"id": "board", "title": "Board"}],
+		"settings": {
+			"custom": true,
+			"groups": [
+				{"id": "views", "title": "Views", "title_i18n": {"zh-CN": "视图"}, "description": "View prefs", "description_i18n": {"zh-CN": "视图偏好"}}
+			],
+			"fields": [
+				{"key": "enabled", "group": "views", "type": "boolean", "title": "Enabled", "default": true},
+				{"key": "leadsView", "group": "views", "type": "select", "control": "segmented", "title": "Leads View", "default": "list", "options": [{"value": "list", "label": "List", "label_i18n": {"zh-CN": "列表"}}, {"value": "card", "label": "Card"}]},
+				{"key": "ratio", "group": "views", "type": "number", "title": "Ratio", "default": 1.5, "min": 0.5, "max": 3.0, "step": 0.5},
+				{"key": "leadsCardSize", "group": "views", "type": "range", "title": "Width", "default": 340, "min": 260, "max": 560, "step": 20, "unit": "px", "integer": true},
+				{"key": "prefix", "type": "string", "title": "Prefix", "default": "sr", "max_length": 16, "placeholder": "sr"},
+				{"key": "notes", "type": "text", "title": "Notes", "default": "", "max_length": 200, "placeholder_i18n": {"zh-CN": "备注"}},
+				{"key": "layout", "type": "json", "title": "Layout", "hidden": true, "scope": "global", "default": {"cols": [1, 2]}}
+			]
+		}
+	}`
+	writeExt(projRoot, "ok-full", validFull)
+	writeExt(projRoot, "ok-empty", `{"schema":1,"title":"Empty","module":"main.mjs","views":[{"id":"board","title":"Board"}],"settings":{}}`)
+	writeExt(projRoot, "ok-custom-only", `{"schema":1,"title":"Custom","module":"main.mjs","views":[{"id":"board","title":"Board"}],"settings":{"custom":true}}`)
+	writeExt(global, "ok-singleton", `{"schema":1,"scope":"singleton","title":"S","module":"main.mjs","views":[{"id":"board","title":"Board"}],"settings":{"fields":[{"key":"flag","type":"boolean","title":"F","default":false}]}}`)
+
+	// Verify GET /api/ext exposes settings and sets default scopes.
+	list := extList(t, ts.URL+"/api/ext")
+	byName := map[string]extension{}
+	for _, e := range list {
+		byName[e.Name] = e
+	}
+	full := byName["ok-full"]
+	if full.Error != nil || full.Settings == nil || full.Settings.Custom == nil || !*full.Settings.Custom || len(full.Settings.Groups) != 1 || len(full.Settings.Fields) != 7 {
+		t.Fatalf("expected valid full settings from /api/ext, got %+v", full)
+	}
+	if full.Settings.Fields[0].Scope != "both" || full.Settings.Fields[6].Scope != "global" {
+		t.Fatalf("unexpected default/explicit scopes: %+v / %+v", full.Settings.Fields[0], full.Settings.Fields[6])
+	}
+	if empty := byName["ok-empty"]; empty.Error != nil || empty.Settings == nil {
+		t.Fatalf("expected valid empty settings, got %+v", empty)
+	}
+	if cust := byName["ok-custom-only"]; cust.Error != nil || cust.Settings == nil || cust.Settings.Custom == nil || !*cust.Settings.Custom {
+		t.Fatalf("expected valid custom-only settings, got %+v", cust)
+	}
+
+	// Verify singleton extension defaults omitted field scope to global and rejects both/project.
+	sPkg := filepath.Join(global, "ok-singleton")
+	if se := readExtension("ok-singleton", "global", sPkg, ""); se.Error != nil || se.Settings == nil || se.Settings.Fields[0].Scope != "global" {
+		t.Fatalf("expected singleton field scope defaulted to global, got %+v", se)
+	}
+
+	// Build 65 fields to test the 64-field ceiling.
+	many := make([]string, 65)
+	for i := range many {
+		many[i] = fmt.Sprintf(`{"key":"f_%d","type":"boolean","title":"F","default":false}`, i)
+	}
+	manyJSON := strings.Join(many, ",")
+
+	invalidCases := []struct {
+		name     string
+		manifest string
+		wantErr  string
+	}{
+		{"null-settings", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":null}`, "invalid settings"},
+		{"unknown-settings-key", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"extra":1}}`, "invalid manifest JSON or fields"},
+		{"null-custom", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"custom":null}}`, "invalid settings custom"},
+		{"null-group-entry", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"groups":[null]}}`, "invalid settings group fields"},
+		{"bad-group-id", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"groups":[{"id":"BAD","title":"G"}]}}`, "invalid or duplicate settings group"},
+		{"dup-group-id", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"groups":[{"id":"g1","title":"G1"},{"id":"g1","title":"G2"}]}}`, "invalid or duplicate settings group"},
+		{"null-field-entry", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[null]}}`, "invalid settings field"},
+		{"too-many-fields", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[` + manyJSON + `]}}`, "exceed maximum of 64"},
+		{"bad-key", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"bad-key","type":"boolean","title":"B","default":false}]}}`, "invalid or duplicate settings field"},
+		{"dup-key", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"boolean","title":"B","default":false},{"key":"k","type":"boolean","title":"B2","default":true}]}}`, "invalid or duplicate settings field"},
+		{"missing-group", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","group":"nope","type":"boolean","title":"B","default":false}]}}`, "must match a declared group"},
+		{"unknown-type-key", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"boolean","title":"B","default":false,"min":0}]}}`, "invalid settings field keys"},
+		{"null-default", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"boolean","title":"B","default":null}]}}`, "invalid settings field default"},
+		{"missing-default", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"boolean","title":"B"}]}}`, "default is required"},
+		{"bool-bad-default", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"boolean","title":"B","default":"true"}]}}`, "boolean default"},
+		{"select-bad-control", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"select","control":"radio","title":"S","default":"a","options":[{"value":"a","label":"A"}]}]}}`, "invalid settings select control"},
+		{"select-no-options", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"select","title":"S","default":"a"}]}}`, "options are required"},
+		{"select-dup-option", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"select","title":"S","default":"a","options":[{"value":"a","label":"A"},{"value":"a","label":"B"}]}]}}`, "invalid or duplicate settings select option"},
+		{"select-bad-default", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"select","title":"S","default":"z","options":[{"value":"a","label":"A"}]}]}}`, "must match an option value"},
+		{"range-min-gt-max", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"range","title":"R","default":5,"min":10,"max":2}]}}`, "strictly less than max"},
+		{"range-min-eq-max", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"range","title":"R","default":5,"min":5,"max":5}]}}`, "strictly less than max"},
+		{"range-bad-step", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"range","title":"R","default":5,"min":0,"max":10,"step":0}]}}`, "step must be positive"},
+		{"range-below-min", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"range","title":"R","default":1,"min":5,"max":10}]}}`, ">= min"},
+		{"range-above-max", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"range","title":"R","default":12,"min":5,"max":10}]}}`, "<= max"},
+		{"number-min-gt-max", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"number","title":"N","default":5,"min":10,"max":2}]}}`, "min must not exceed max"},
+		{"number-integer-min", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"number","title":"N","default":2,"min":1.5,"integer":true}]}}`, "min must be a whole number"},
+		{"number-integer-max", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"number","title":"N","default":2,"max":10.5,"integer":true}]}}`, "max must be a whole number"},
+		{"range-integer-step", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"range","title":"R","default":4,"min":0,"max":10,"step":0.5,"integer":true}]}}`, "step must be a whole number"},
+		{"number-non-integer", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"number","title":"N","default":1.5,"integer":true}]}}`, "whole number"},
+		{"number-string-default", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"number","title":"N","default":"1"}]}}`, "finite number"},
+		{"string-bad-max-len", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"string","title":"S","default":"","max_length":0}]}}`, "max_length must be positive"},
+		{"string-over-max-len", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"string","title":"S","default":"abcdef","max_length":5}]}}`, "exceeds max_length"},
+		{"json-primitive", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"json","title":"J","default":"str"}]}}`, "object or array"},
+		{"json-too-large", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"json","title":"J","default":{"a":"` + strings.Repeat("x", 4200) + `"}}]}}`, "4 KiB limit"},
+		{"singleton-both", `{"schema":1,"scope":"singleton","title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"boolean","title":"B","scope":"both","default":false}]}}`, "only allow global scope"},
+		{"singleton-project", `{"schema":1,"scope":"singleton","title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"boolean","title":"B","scope":"project","default":false}]}}`, "only allow global scope"},
+		{"bad-field-scope", `{"schema":1,"title":"X","module":"main.mjs","views":[{"id":"v","title":"V"}],"settings":{"fields":[{"key":"k","type":"boolean","title":"B","scope":"invalid","default":false}]}}`, "invalid settings field scope"},
+	}
+
+	tmp := t.TempDir()
+	for _, tc := range invalidCases {
+		writeExt(tmp, tc.name, tc.manifest)
+		got := readExtension(tc.name, "project", filepath.Join(tmp, tc.name), "")
+		if got.Error == nil || !strings.Contains(*got.Error, tc.wantErr) {
+			t.Errorf("%s: expected error containing %q, got %+v", tc.name, tc.wantErr, got)
+		}
+	}
+}

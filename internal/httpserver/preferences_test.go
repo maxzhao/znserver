@@ -529,3 +529,74 @@ func TestPreferencesWatchBroadcast(t *testing.T) {
 		t.Fatalf("unexpected project watch event: %+v", ev)
 	}
 }
+
+func TestPreferencesExtNamespaceValidationAndQuotas(t *testing.T) {
+	globalRoot := t.TempDir()
+	_, ts, _ := newTestMultiProjectPrefsServer(t, globalRoot)
+	globalURL := ts.URL + "/api/preferences"
+	projURL := ts.URL + "/p/alpha/api/preferences"
+
+	// Valid flat and nested ext.* keys including exact 64-char segments.
+	ext64 := strings.Repeat("a", 64)
+	field64 := strings.Repeat("b", 64)
+	okBody := fmt.Sprintf(`{"patch":{"ext.signal-radar.leadsView":"card","ext.signal-radar.nested.flag_1":true,"ext.%s.%s":"ok"}}`, ext64, field64)
+	if st, body := doJSONRequest(t, http.MethodPatch, globalURL, okBody, "prefs-token"); st != http.StatusOK {
+		t.Fatalf("valid ext patch -> %d %s", st, body)
+	}
+
+	// Malformed ext.* keys fail with 400 (in both patch and resetKeys).
+	invalidKeys := []string{
+		"ext.",
+		"ext.demo",
+		"ext.demo.",
+		"ext.Demo.foo",
+		"ext.-demo.foo",
+		"ext.demo-.foo",
+		"ext.demo.foo-bar",
+		"ext.demo.foo..bar",
+		"ext.demo..foo",
+		"ext." + strings.Repeat("a", 65) + ".foo",
+		"ext.demo." + strings.Repeat("b", 65),
+	}
+	for _, k := range invalidKeys {
+		payload := fmt.Sprintf(`{"patch":{%q:true}}`, k)
+		if st, resp := doJSONRequest(t, http.MethodPatch, globalURL, payload, "prefs-token"); st != http.StatusBadRequest {
+			t.Fatalf("bad patch key %q -> %d %s, want 400", k, st, resp)
+		}
+		resetPayload := fmt.Sprintf(`{"resetKeys":[%q]}`, k)
+		if st, resp := doJSONRequest(t, http.MethodPatch, projURL, resetPayload, "prefs-token"); st != http.StatusBadRequest {
+			t.Fatalf("bad resetKey %q -> %d %s, want 400", k, st, resp)
+		}
+	}
+
+	// Single ext.* value > 4 KiB fails with 413.
+	tooBigVal := fmt.Sprintf(`{"ext.quota-ext.blob":%q}`, strings.Repeat("x", 4100))
+	if st, resp := doJSONRequest(t, http.MethodPatch, globalURL, tooBigVal, "prefs-token"); st != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized single ext value -> %d %s, want 413", st, resp)
+	}
+
+	// Five ~3.8 KiB values fit individually (<4 KiB) but exceed the 16 KiB per-extension cap on the 5th.
+	chunk := strings.Repeat("y", 3800)
+	for i := 1; i <= 4; i++ {
+		body := fmt.Sprintf(`{"ext.quota-ext.k%d":%q}`, i, chunk)
+		if st, resp := doJSONRequest(t, http.MethodPatch, projURL, body, "prefs-token"); st != http.StatusOK {
+			t.Fatalf("chunk %d -> %d %s, want 200", i, st, resp)
+		}
+	}
+	fifth := fmt.Sprintf(`{"ext.quota-ext.k5":%q}`, chunk)
+	if st, resp := doJSONRequest(t, http.MethodPatch, projURL, fifth, "prefs-token"); st != http.StatusRequestEntityTooLarge {
+		t.Fatalf("5th chunk exceeding 16 KiB -> %d %s, want 413", st, resp)
+	}
+
+	// A different extension namespace has its own 16 KiB quota.
+	other := fmt.Sprintf(`{"ext.other-ext.k1":%q}`, chunk)
+	if st, resp := doJSONRequest(t, http.MethodPatch, projURL, other, "prefs-token"); st != http.StatusOK {
+		t.Fatalf("other ext namespace -> %d %s, want 200", st, resp)
+	}
+
+	// Deleting k1 and inserting k5 in the same PATCH stays within 16 KiB.
+	swap := fmt.Sprintf(`{"patch":{"ext.quota-ext.k1":null,"ext.quota-ext.k5":%q}}`, chunk)
+	if st, resp := doJSONRequest(t, http.MethodPatch, projURL, swap, "prefs-token"); st != http.StatusOK {
+		t.Fatalf("swap within 16 KiB -> %d %s, want 200", st, resp)
+	}
+}
